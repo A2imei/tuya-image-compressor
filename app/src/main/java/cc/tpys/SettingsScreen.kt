@@ -132,7 +132,7 @@ fun SettingsScreen(
     )
 
     // 达到 4 项的分类收进二级整页；主设置页只留入口，避免一屏堆太长。
-    // 二级/三级页共用一条滚动条；按页面栈记住每一层返回时的位置。
+    // 二级页共用一条滚动条；记住从主页进入时的位置，返回时恢复。
     var pageStack by remember { mutableStateOf<List<String>>(emptyList()) }
     val scrollMemory = remember { mutableMapOf<String, Int>() }
     var pendingScroll by remember { mutableStateOf<Int?>(null) }
@@ -404,11 +404,7 @@ fun SettingsScreen(
         Divider()
 
         SectionTitle("列表")
-        SectionEntry(
-            title = "列表设置",
-            summary = "缩略图、尺寸格式、预览、多选与逐张进度",
-            count = "6 项"
-        ) { openPage("列表") }
+        listSection()
 
         Divider()
 
@@ -482,11 +478,7 @@ fun SettingsScreen(
         Divider()
 
         SectionTitle("WebP 编码模式")
-        SectionEntry(
-            title = "WebP 编码",
-            summary = "模式、编码力度、sharp_yuv 与小图跳过",
-            count = "5 项"
-        ) { openPage("WebP 编码模式") }
+        webpSection()
     }
 
     val section = pageStack.lastOrNull()
@@ -500,8 +492,6 @@ fun SettingsScreen(
             when (section) {
                 "界面" -> interfaceSection()
                 "图片处理" -> imageSection()
-                "列表" -> listSection()
-                "WebP 编码模式" -> webpSection()
                 "权限与保活" -> permissionSection()
             }
             Spacer(Modifier.height(32.dp))
@@ -537,7 +527,7 @@ fun SettingsScreen(
             prefs.paletteId = it
         }
 
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("界面")
         SectionEntry(
@@ -546,7 +536,7 @@ fun SettingsScreen(
             count = "4 项"
         ) { openPage("界面") }
 
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("图片处理")
         SectionEntry(
@@ -555,7 +545,7 @@ fun SettingsScreen(
             count = "5 项"
         ) { openPage("图片处理") }
 
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("输出目录")
         Text(
@@ -612,7 +602,7 @@ fun SettingsScreen(
             prefs.batchDir = it
         }
 
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("输出文件名")
         Row(
@@ -651,7 +641,7 @@ fun SettingsScreen(
             prefs.overwrite = it
         }
 
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("拍摄信息")
         SwitchRow(
@@ -690,7 +680,7 @@ fun SettingsScreen(
             modifier = Modifier.padding(top = 2.dp)
         )
 
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("权限与保活")
         SectionEntry(
@@ -698,7 +688,7 @@ fun SettingsScreen(
             summary = "文件权限、电池优化、完成通知与前台服务",
             count = "4 项"
         ) { openPage("权限与保活") }
-        Divider()
+        Spacer(Modifier.height(14.dp))
 
         SectionTitle("关于")
         // 两行都可点：应用版本给版本号/版本码，核心库给编进 so 的所有库版本与构建日期。
