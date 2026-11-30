@@ -527,25 +527,23 @@ fun SettingsScreen(
             prefs.paletteId = it
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("界面")
         SectionEntry(
-            title = "界面设置",
             summary = "底栏、列表、简洁模式与预设按钮",
             count = "4 项"
         ) { openPage("界面") }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("图片处理")
         SectionEntry(
-            title = "图片处理",
             summary = "跳过、性能、无损压缩与 WebP 编码",
             count = "5 项"
         ) { openPage("图片处理") }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("输出目录")
         Text(
@@ -602,7 +600,7 @@ fun SettingsScreen(
             prefs.batchDir = it
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("输出文件名")
         Row(
@@ -641,7 +639,7 @@ fun SettingsScreen(
             prefs.overwrite = it
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("拍摄信息")
         SwitchRow(
@@ -680,15 +678,14 @@ fun SettingsScreen(
             modifier = Modifier.padding(top = 2.dp)
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("权限与保活")
         SectionEntry(
-            title = "权限与保活",
             summary = "文件权限、电池优化、完成通知与前台服务",
             count = "4 项"
         ) { openPage("权限与保活") }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         SectionTitle("关于")
         // 两行都可点：应用版本给版本号/版本码，核心库给编进 so 的所有库版本与构建日期。
@@ -996,27 +993,25 @@ private fun SectionPageHeader(title: String, onBack: () -> Unit) {
 
 @Composable
 private fun SectionEntry(
-    title: String,
     summary: String,
     count: String,
     onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                summary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        Text(
+            summary,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
         Text(
             count,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 8.dp)
         )
         Icon(
             Icons.Filled.KeyboardArrowRight,
@@ -1030,7 +1025,7 @@ private fun SectionEntry(
 @Composable
 private fun Divider() {
     HorizontalDivider(
-        Modifier.padding(vertical = 8.dp),
+        Modifier.padding(vertical = 6.dp),
         color = MaterialTheme.colorScheme.outlineVariant
     )
 }
@@ -1041,7 +1036,7 @@ private fun SectionTitle(text: String) {
         text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
+        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
     )
 }
 
