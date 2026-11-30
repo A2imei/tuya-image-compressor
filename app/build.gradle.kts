@@ -68,7 +68,7 @@ android {
 }
 
 // Rust 侧：cargo-ndk 交叉编译，产物直接落 jniLibs
-val ndkHome = "/root/android-sdk/ndk/28.2.13676358"
+val ndkHome = System.getenv("ANDROID_NDK_HOME") ?: "/root/android-sdk/ndk/28.2.13676358"
 
 val cargoBuild = tasks.register<Exec>("cargoBuild") {
     group = "build"
@@ -77,7 +77,7 @@ val cargoBuild = tasks.register<Exec>("cargoBuild") {
     environment("ANDROID_NDK_HOME", ndkHome)
     environment("ANDROID_NDK_ROOT", ndkHome)
     commandLine(
-        "/root/.cargo/bin/cargo", "ndk",
+        System.getenv("CARGO_BIN") ?: ((System.getenv("HOME") ?: "/root") + "/.cargo/bin/cargo"), "ndk",
         "-t", "arm64-v8a",
         "-o", "../app/src/main/jniLibs",
         "build", "--release"
