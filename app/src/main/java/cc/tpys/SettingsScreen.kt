@@ -44,11 +44,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,20 +132,29 @@ fun SettingsScreen(
     )
 
     // 达到 4 项的分类收进二级整页；主设置页只留入口，避免一屏堆太长。
-    var openSection by remember { mutableStateOf<String?>(null) }
-    // 二级页复用同一滚动状态：底栏「设置」再点仍能在当前页顶/底切换；
-    // 返回时恢复主设置页原位置。
-    var mainScroll by remember { mutableStateOf(0) }
+    // 二级/三级页共用一条滚动条；按页面栈记住每一层返回时的位置。
+    var pageStack by remember { mutableStateOf<List<String>>(emptyList()) }
+    val scrollMemory = remember { mutableMapOf<String, Int>() }
+    var pendingScroll by remember { mutableStateOf<Int?>(null) }
+    fun currentPageKey() = pageStack.lastOrNull() ?: "root"
     fun openPage(name: String) {
-        mainScroll = scrollState.value
-        openSection = name
-        scope.launch { scrollState.scrollTo(0) }
+        scrollMemory[currentPageKey()] = scrollState.value
+        pageStack = pageStack + name
+        pendingScroll = 0
     }
     fun closePage() {
-        openSection = null
-        scope.launch { scrollState.scrollTo(mainScroll) }
+        if (pageStack.isEmpty()) return
+        pageStack = pageStack.dropLast(1)
+        pendingScroll = scrollMemory[pageStack.lastOrNull() ?: "root"] ?: 0
     }
-    BackHandler(enabled = openSection != null) { closePage() }
+    // 页面内容换完、量到新的 maxValue 后再恢复，避免被旧页面的滚动上限夹住。
+    LaunchedEffect(pageStack) {
+        val target = pendingScroll ?: return@LaunchedEffect
+        withFrameNanos { }
+        scrollState.scrollTo(target.coerceIn(0, scrollState.maxValue))
+        pendingScroll = null
+    }
+    BackHandler(enabled = pageStack.isNotEmpty()) { closePage() }
 
     val listSection: @Composable () -> Unit = {
         SwitchRow(
@@ -370,7 +381,115 @@ fun SettingsScreen(
         }
     }
 
-    val section = openSection
+    val interfaceSection: @Composable () -> Unit = {
+        SectionTitle("底栏显示")
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = barLabel,
+                onClick = { onBarLabelChange(true) },
+                label = { Text("图标 + 文字") },
+                colors = chipColors
+            )
+            FilterChip(
+                selected = !barLabel,
+                onClick = { onBarLabelChange(false) },
+                label = { Text("仅图标") },
+                colors = chipColors
+            )
+        }
+
+        Divider()
+
+        SectionTitle("列表")
+        SectionEntry(
+            title = "列表设置",
+            summary = "缩略图、尺寸格式、预览、多选与逐张进度",
+            count = "6 项"
+        ) { openPage("列表") }
+
+        Divider()
+
+        SwitchRow(
+            title = "简洁模式",
+            desc = "隐藏主页的说明性小字；操作、状态和结果数据保留",
+            checked = compactMode
+        ) { onCompactModeChange(it) }
+
+        Divider()
+
+        SectionTitle("预设按钮")
+        Text(
+            "压缩参数面板右侧的两个按钮，点一下就用预设整套覆盖当前参数",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        PresetRow(preset1) { editingPreset = 1 }
+        PresetRow(preset2) { editingPreset = 2 }
+    }
+
+    val imageSection: @Composable () -> Unit = {
+        SectionTitle("跳过")
+        SwitchRow(
+            title = "跳过动图",
+            desc = "GIF / 动态 WebP 重编码只会留下第一帧，默认不处理",
+            checked = skipAnimated
+        ) {
+            skipAnimated = it
+            prefs.skipAnimated = it
+        }
+
+        SwitchRow(
+            title = "跳过 HDR 照片",
+            desc = "Ultra HDR 的增益图存在 APP2 里，重编码只保主图，HDR 层会整个丢掉",
+            checked = skipHdr
+        ) {
+            skipHdr = it
+            prefs.skipHdr = it
+        }
+
+        Divider()
+
+        SectionTitle("性能")
+        SwitchRow(
+            title = "并行加速",
+            desc = if (parallel) {
+                "多张同时压缩，小图约快 3 倍；更吃内存，并行时逐张进度和「跳过本张」用不了。" +
+                    "注意 m6 强力档每张已吃满 CPU，并行几乎提不了速"
+            } else {
+                "已关闭：逐张串行，最省内存、行为最可预期，慢图可单独跳过"
+            },
+            checked = parallel
+        ) {
+            parallel = it
+            prefs.parallel = it
+        }
+
+        Divider()
+
+        SectionTitle("无损压缩")
+        SwitchRow(
+            title = "PNG 二次优化（oxipng）",
+            desc = "输出 PNG 时再跑一遍无损优化，通常再小 5%–15%，稍慢",
+            checked = optPng
+        ) {
+            optPng = it
+            prefs.optPng = it
+        }
+
+        Divider()
+
+        SectionTitle("WebP 编码模式")
+        SectionEntry(
+            title = "WebP 编码",
+            summary = "模式、编码力度、sharp_yuv 与小图跳过",
+            count = "5 项"
+        ) { openPage("WebP 编码模式") }
+    }
+
+    val section = pageStack.lastOrNull()
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(scrollState)
@@ -379,6 +498,8 @@ fun SettingsScreen(
         if (section != null) {
             SectionPageHeader(section, ::closePage)
             when (section) {
+                "界面" -> interfaceSection()
+                "图片处理" -> imageSection()
                 "列表" -> listSection()
                 "WebP 编码模式" -> webpSection()
                 "权限与保活" -> permissionSection()
@@ -419,41 +540,20 @@ fun SettingsScreen(
         Divider()
 
         SectionTitle("界面")
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("简洁模式", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "隐藏主页的说明性小字；操作、状态和结果数据保留",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(checked = compactMode, onCheckedChange = onCompactModeChange)
-        }
+        SectionEntry(
+            title = "界面设置",
+            summary = "底栏、列表、简洁模式与预设按钮",
+            count = "4 项"
+        ) { openPage("界面") }
 
         Divider()
 
-        SectionTitle("底栏显示")
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = barLabel,
-                onClick = { onBarLabelChange(true) },
-                label = { Text("图标 + 文字") },
-                colors = chipColors
-            )
-            FilterChip(
-                selected = !barLabel,
-                onClick = { onBarLabelChange(false) },
-                label = { Text("仅图标") },
-                colors = chipColors
-            )
-        }
+        SectionTitle("图片处理")
+        SectionEntry(
+            title = "图片处理",
+            summary = "跳过、性能、无损压缩与 WebP 编码",
+            count = "5 项"
+        ) { openPage("图片处理") }
 
         Divider()
 
@@ -551,78 +651,6 @@ fun SettingsScreen(
             prefs.overwrite = it
         }
 
-        Divider()
-
-        SectionTitle("预设按钮")
-        Text(
-            "压缩参数面板右侧的两个按钮，点一下就用预设整套覆盖当前参数",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        PresetRow(preset1) { editingPreset = 1 }
-        PresetRow(preset2) { editingPreset = 2 }
-
-        Divider()
-
-        SectionTitle("列表")
-        SectionEntry(
-            title = "列表设置",
-            summary = "缩略图、尺寸格式、预览、多选与逐张进度",
-            count = "6 项"
-        ) { openPage("列表") }
-        Divider()
-
-        SwitchRow(
-            title = "跳过动图",
-            desc = "GIF / 动态 WebP 重编码只会留下第一帧，默认不处理",
-            checked = skipAnimated
-        ) {
-            skipAnimated = it
-            prefs.skipAnimated = it
-        }
-
-        SwitchRow(
-            title = "跳过 HDR 照片",
-            desc = "Ultra HDR 的增益图存在 APP2 里，重编码只保主图，HDR 层会整个丢掉",
-            checked = skipHdr
-        ) {
-            skipHdr = it
-            prefs.skipHdr = it
-        }
-
-        SectionTitle("性能")
-
-        SwitchRow(
-            title = "并行加速",
-            desc = if (parallel) {
-                "多张同时压缩，小图约快 3 倍；更吃内存，并行时逐张进度和「跳过本张」用不了。" +
-                    "注意 m6 强力档每张已吃满 CPU，并行几乎提不了速"
-            } else {
-                "已关闭：逐张串行，最省内存、行为最可预期，慢图可单独跳过"
-            },
-            checked = parallel
-        ) {
-            parallel = it
-            prefs.parallel = it
-        }
-
-        SectionTitle("无损压缩")
-
-        SwitchRow(
-            title = "PNG 二次优化（oxipng）",
-            desc = "输出 PNG 时再跑一遍无损优化，通常再小 5%–15%，稍慢",
-            checked = optPng
-        ) {
-            optPng = it
-            prefs.optPng = it
-        }
-
-        SectionTitle("WebP 编码模式")
-        SectionEntry(
-            title = "WebP 编码",
-            summary = "模式、编码力度、sharp_yuv 与小图跳过",
-            count = "5 项"
-        ) { openPage("WebP 编码模式") }
         Divider()
 
         SectionTitle("拍摄信息")
