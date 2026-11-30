@@ -1,0 +1,41 @@
+# === Gradle / Kotlin / Android 构建产物 ===
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.vscode/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.dex
+output-metadata.json
+
+# === Rust 编译产物 ===
+target/
+**/target/
+*.rlib
+*.a
+
+# === 依赖 / 工具缓存 ===
+node_modules/
+
+# === 备份 / AI 临时目录 ===
+.backup-*/
+.ai-memory/
+*.bak
+*.tmp
+
+# === 日志 / 系统文件 ===
+*.log
+.DS_Store
+Thumbs.db
+
+# === 签名密钥（切勿提交）===
+*.jks
+*.keystore
+keystore.properties

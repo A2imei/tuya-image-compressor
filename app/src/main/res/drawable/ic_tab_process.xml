@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底栏「处理」图标：与桌面图标同源的相框+山，24dp 栅格 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?android:attr/colorControlNormal">
+
+    <path
+        android:pathData="M5,4 h14 a1.6,1.6 0 0 1 1.6,1.6 v12.8 a1.6,1.6 0 0 1 -1.6,1.6 h-14 a1.6,1.6 0 0 1 -1.6,-1.6 v-12.8 a1.6,1.6 0 0 1 1.6,-1.6 z"
+        android:fillColor="#00000000"
+        android:strokeColor="#000000"
+        android:strokeWidth="1.7" />
+
+    <path
+        android:pathData="M6.4,17.2 L9.8,12 L13.2,17.2 Z"
+        android:fillColor="#000000" />
+    <path
+        android:pathData="M11.4,17.2 L14.8,12.8 L18.2,17.2 Z"
+        android:fillColor="#000000" />
+</vector>

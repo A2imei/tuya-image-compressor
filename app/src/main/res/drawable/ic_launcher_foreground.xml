@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  图压图标前景层（adaptive icon 规范：108dp 画布，中心 72dp 安全区）
+  相框 42dp 见方，较常规 38dp 放大 10%。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 相框：圆角矩形描边 -->
+    <path
+        android:pathData="M40,33 h28 a7,7 0 0 1 7,7 v28 a7,7 0 0 1 -7,7 h-28 a7,7 0 0 1 -7,-7 v-28 a7,7 0 0 1 7,-7 z"
+        android:fillColor="#00000000"
+        android:strokeColor="@color/ic_launcher_foreground"
+        android:strokeWidth="5.5"
+        android:strokeLineJoin="round" />
+
+    <!-- 山峦：左低右高两个峰，底部与边框留 3dp 呼吸 -->
+    <path
+        android:pathData="M38,69 L47,57 L56,69 Z"
+        android:fillColor="@color/ic_launcher_foreground" />
+    <path
+        android:pathData="M50,69 L61,55 L71,69 Z"
+        android:fillColor="@color/ic_launcher_foreground" />
+
+</vector>

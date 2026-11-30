@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 文件夹图标：material-icons-core 里没有 Folder，自绘一个，tint 由调用方指定 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M4,6.5C4,5.67 4.67,5 5.5,5h3.9c0.4,0 0.78,0.16 1.06,0.44L11.9,6.9c0.28,0.28 0.66,0.44 1.06,0.44h5.44c0.83,0 1.5,0.67 1.5,1.5v8.66c0,0.83 -0.67,1.5 -1.5,1.5h-13c-0.83,0 -1.5,-0.67 -1.5,-1.5z" />
+</vector>
