@@ -2,6 +2,7 @@ package cc.tpys
 
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,11 +22,16 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -71,6 +77,8 @@ fun SettingsScreen(
     vm: MainViewModel,
     scrollState: ScrollState,
     barLabel: Boolean,
+    compactMode: Boolean,
+    onCompactModeChange: (Boolean) -> Unit,
     onBarLabelChange: (Boolean) -> Unit,
     themeMode: Int,
     paletteId: String,
@@ -80,6 +88,7 @@ fun SettingsScreen(
     val context = LocalContext.current
 
     var keepAlive by remember { mutableStateOf(prefs.keepAlive) }
+    var notifyDone by remember { mutableStateOf(prefs.notifyDone) }
     var keepExif by remember { mutableStateOf(prefs.keepExif) }
     var keepIcc by remember { mutableStateOf(prefs.keepIcc) }
     var skipAnimated by remember { mutableStateOf(prefs.skipAnimated) }
@@ -120,9 +129,262 @@ fun SettingsScreen(
         selectedLabelColor = MaterialTheme.colorScheme.primary
     )
 
+    // 达到 4 项的分类收进二级整页；主设置页只留入口，避免一屏堆太长。
+    var openSection by remember { mutableStateOf<String?>(null) }
+    // 二级页复用同一滚动状态：底栏「设置」再点仍能在当前页顶/底切换；
+    // 返回时恢复主设置页原位置。
+    var mainScroll by remember { mutableStateOf(0) }
+    fun openPage(name: String) {
+        mainScroll = scrollState.value
+        openSection = name
+        scope.launch { scrollState.scrollTo(0) }
+    }
+    fun closePage() {
+        openSection = null
+        scope.launch { scrollState.scrollTo(mainScroll) }
+    }
+    BackHandler(enabled = openSection != null) { closePage() }
+
+    val listSection: @Composable () -> Unit = {
+        SwitchRow(
+            title = "显示缩略图",
+            desc = "关闭后每行不再解码图片，列表更紧凑、更省内存",
+            checked = showThumb
+        ) {
+            showThumb = it
+            prefs.showThumb = it
+        }
+
+        SwitchRow(
+            title = "显示尺寸与格式",
+            desc = "列表副标题加「4000×3000 · JPG」，一眼看出值不值得压",
+            checked = showMeta
+        ) {
+            showMeta = it
+            prefs.showMeta = it
+        }
+
+        SwitchRow(
+            title = "点击预览",
+            desc = "点击列表项全屏查看原图",
+            checked = tapPreview
+        ) {
+            tapPreview = it
+            prefs.tapPreview = it
+            // 联动：关掉预览后「左右对比」成了死开关，自动一并关闭并置灰
+            if (!it && comparePreview) {
+                comparePreview = false
+                prefs.comparePreview = false
+            }
+        }
+
+        SwitchRow(
+            title = "预览对比",
+            desc = if (tapPreview) {
+                "已压缩的图，预览时左右拖动对比原图与输出"
+            } else {
+                "需先开启「点击预览」"
+            },
+            checked = comparePreview,
+            enabled = tapPreview
+        ) {
+            comparePreview = it
+            prefs.comparePreview = it
+        }
+
+        SwitchRow(
+            title = "长按多选删除",
+            desc = "长按列表项进入多选，勾选后从顶栏删除",
+            checked = multiSelect
+        ) {
+            multiSelect = it
+            prefs.multiSelect = it
+        }
+
+        SwitchRow(
+            title = "单张处理进度",
+            desc = if (parallel) {
+                "多路并行时该功能自动停用；串行或关掉并行后，单张超 3 秒才显示进度条"
+            } else {
+                "单张超过 3 秒才显示进度条与耗时，快图不闪"
+            },
+            checked = itemProgress
+        ) {
+            itemProgress = it
+            prefs.itemProgress = it
+        }
+    }
+    val webpSection: @Composable () -> Unit = {
+        Text(
+            when (webpMode) {
+                2 -> "无损：像素完全一致，适合截图/图标；照片体积会明显变大，质量与体积上限失效"
+                1 -> "近无损：画面几乎一致、比无损小得多，适合截图/文字；仍吃质量与体积上限"
+                3 -> "自动：逐张判别内容，截图/文字走近无损、照片走有损；体积异常时自动回退有损。" +
+                    "质量仍作为有损档的基准；注意 sharp_yuv 只在判成有损的照片上生效，截图/插图走近无损时会被忽略"
+                else -> "有损：按质量压缩，适合照片；下面可调质量与体积上限"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        // 与主页共用同一套按钮：点哪儿都写回 prefs.webpMode，两处即时同步
+        WebpModeChips(selected = webpMode, onSelect = { m ->
+            webpMode = m
+            prefs.webpMode = m
+            // 自动档已内置内容判别，「智能格式建议」的手动提示成为死开关，自动关闭
+            if (m == 3 && smartSuggest) {
+                smartSuggest = false
+                prefs.smartSuggest = false
+            }
+        }, modifier = Modifier.padding(top = 8.dp))
+
+        Text(
+            "编码力度（method）",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(top = 8.dp)
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = webpMethod == 4,
+                onClick = { webpMethod = 4; prefs.webpMethod = 4 },
+                label = { Text("m4 均衡") },
+                colors = chipColors
+            )
+            FilterChip(
+                selected = webpMethod == 6,
+                onClick = {
+                    webpMethod = 6
+                    prefs.webpMethod = 6
+                    Toast.makeText(context, "m6：实测慢约 7 倍，体积只再小约 4%；批量不建议", Toast.LENGTH_LONG).show()
+                },
+                label = { Text("m6 强力") },
+                colors = chipColors
+            )
+        }
+        Text(
+            "实测（38 张约 1 MP 的 PNG，四路并行，q80）：m4 用 2.8 秒 / 5.3 MB，m6 用 19.4 秒 / 5.1 MB" +
+                "——慢 7 倍，体积只小 4%。并行提速靠多核算力，m6 每张已把 CPU 吃满，" +
+                "四路并行几乎帮不上忙，所以差距被放大到 7 倍。m6 只适合少量大图慢慢压。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+
+        SwitchRow(
+            title = "锐利色彩转换（sharp_yuv）",
+            desc = if (webpMode == 0) {
+                "改进彩色图的 RGB→YUV 色度转换，彩色文字/细线等边缘更干净；正文照片提升很小、" +
+                    "体积略增、编码变慢约一倍。纯黑白/灰度图没有色度信息，开关输出完全相同（正常现象）。" +
+                    "仅「有损」档生效"
+            } else if (webpMode == 3) {
+                "自动档逐张判别：彩色照片判为有损时生效；截图/图形判为近无损、或纯灰度图时会被忽略，" +
+                    "输出与关闭完全相同"
+            } else {
+                "⚠ 当前「${if (webpMode == 1) "近无损" else "无损"}」档 libwebp 不走有损色度转换，" +
+                    "sharp_yuv 不生效，输出与关闭完全相同。要用它请切到「有损·质量」"
+            },
+            checked = sharpYuv
+        ) {
+            sharpYuv = it
+            prefs.sharpYuv = it
+            if (it && webpMode != 0) {
+                Toast.makeText(
+                    context,
+                    "sharp_yuv 仅在「有损·质量」档生效；当前档位下输出不会有任何变化",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else if (it) {
+                Toast.makeText(
+                    context,
+                    "对有色图生效，体积可能略增；纯灰度图不会有变化",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        SwitchRow(
+            title = "小图跳过转 WebP",
+            desc = "原 JPG/PNG 小于 50KB 就不转换，原样复制到输出目录；这类图已被压得很狠，再转只会二次损失",
+            checked = skipSmallWebp
+        ) {
+            skipSmallWebp = it
+            prefs.skipSmallWebp = it
+        }
+
+        SwitchRow(
+            title = "智能格式建议",
+            desc = if (webpMode == 3) {
+                "自动模式已内置内容判别，无需此提示；切回手动模式后可重新开启"
+            } else {
+                "批量导入截图/图形时，在参数面板顶部提示改用无损"
+            },
+            checked = smartSuggest && webpMode != 3,
+            enabled = webpMode != 3
+        ) {
+            smartSuggest = it
+            prefs.smartSuggest = it
+        }
+    }
+    val permissionSection: @Composable () -> Unit = {
+
+        PermissionRow(
+            label = "所有文件访问权限",
+            detail = if (permGranted) "已授权，可写任意目录" else "未授权，无法写入任意目录",
+            ok = permGranted,
+            buttonText = if (permGranted) "重新授权" else "去授权"
+        ) { Storage.openAllFilesSettings(context) }
+
+        PermissionRow(
+            label = "忽略电池优化",
+            detail = if (batteryFree) {
+                "已加入白名单，后台不易被掐"
+            } else {
+                "未加入白名单，长时间压缩可能被系统中断"
+            },
+            ok = batteryFree,
+            buttonText = if (batteryFree) "查看" else "去设置"
+        ) {
+            Storage.requestIgnoreBatteryOptimizations(context)
+            batteryFree = Storage.isIgnoringBatteryOptimizations(context)
+        }
+
+        SwitchRow(
+            title = "完成后通知",
+            desc = "压缩结束后在通知栏保留结果；关闭后不提醒",
+            checked = notifyDone
+        ) {
+            notifyDone = it
+            prefs.notifyDone = it
+        }
+
+        SwitchRow(
+            title = "压缩时保持前台服务",
+            desc = "Android 15 起前台服务每日有累计时长上限",
+            checked = keepAlive
+        ) {
+            keepAlive = it
+            prefs.keepAlive = it
+        }
+    }
+
+    val section = openSection
     Column(
-        Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp)
+        Modifier.fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 20.dp)
     ) {
+        if (section != null) {
+            SectionPageHeader(section, ::closePage)
+            when (section) {
+                "列表" -> listSection()
+                "WebP 编码模式" -> webpSection()
+                "权限与保活" -> permissionSection()
+            }
+            Spacer(Modifier.height(32.dp))
+        } else {
         Text(
             "设置",
             style = MaterialTheme.typography.headlineSmall,
@@ -152,6 +414,24 @@ fun SettingsScreen(
         PaletteGrid(selectedId = paletteId) {
             onPaletteChange(it)
             prefs.paletteId = it
+        }
+
+        Divider()
+
+        SectionTitle("界面")
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("简洁模式", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "隐藏主页的说明性小字；操作、状态和结果数据保留",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = compactMode, onCheckedChange = onCompactModeChange)
         }
 
         Divider()
@@ -285,74 +565,11 @@ fun SettingsScreen(
         Divider()
 
         SectionTitle("列表")
-        SwitchRow(
-            title = "显示缩略图",
-            desc = "关闭后每行不再解码图片，列表更紧凑、更省内存",
-            checked = showThumb
-        ) {
-            showThumb = it
-            prefs.showThumb = it
-        }
-
-        SwitchRow(
-            title = "显示尺寸与格式",
-            desc = "列表副标题加「4000×3000 · JPG」，一眼看出值不值得压",
-            checked = showMeta
-        ) {
-            showMeta = it
-            prefs.showMeta = it
-        }
-
-        SwitchRow(
-            title = "点击预览",
-            desc = "点击列表项全屏查看原图",
-            checked = tapPreview
-        ) {
-            tapPreview = it
-            prefs.tapPreview = it
-            // 联动：关掉预览后「左右对比」成了死开关，自动一并关闭并置灰
-            if (!it && comparePreview) {
-                comparePreview = false
-                prefs.comparePreview = false
-            }
-        }
-
-        SwitchRow(
-            title = "预览对比",
-            desc = if (tapPreview) {
-                "已压缩的图，预览时左右拖动对比原图与输出"
-            } else {
-                "需先开启「点击预览」"
-            },
-            checked = comparePreview,
-            enabled = tapPreview
-        ) {
-            comparePreview = it
-            prefs.comparePreview = it
-        }
-
-        SwitchRow(
-            title = "长按多选删除",
-            desc = "长按列表项进入多选，勾选后从顶栏删除",
-            checked = multiSelect
-        ) {
-            multiSelect = it
-            prefs.multiSelect = it
-        }
-
-        SwitchRow(
-            title = "单张处理进度",
-            desc = if (parallel) {
-                "多路并行时该功能自动停用；串行或关掉并行后，单张超 3 秒才显示进度条"
-            } else {
-                "单张超过 3 秒才显示进度条与耗时，快图不闪"
-            },
-            checked = itemProgress
-        ) {
-            itemProgress = it
-            prefs.itemProgress = it
-        }
-
+        SectionEntry(
+            title = "列表设置",
+            summary = "缩略图、尺寸格式、预览、多选与逐张进度",
+            count = "6 项"
+        ) { openPage("列表") }
         Divider()
 
         SwitchRow(
@@ -401,119 +618,11 @@ fun SettingsScreen(
         }
 
         SectionTitle("WebP 编码模式")
-        Text(
-            when (webpMode) {
-                2 -> "无损：像素完全一致，适合截图/图标；照片体积会明显变大，质量与体积上限失效"
-                1 -> "近无损：画面几乎一致、比无损小得多，适合截图/文字；仍吃质量与体积上限"
-                3 -> "自动：逐张判别内容，截图/文字走近无损、照片走有损；体积异常时自动回退有损。" +
-                    "质量仍作为有损档的基准；注意 sharp_yuv 只在判成有损的照片上生效，截图/插图走近无损时会被忽略"
-                else -> "有损：按质量压缩，适合照片；下面可调质量与体积上限"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp)
-        )
-        // 与主页共用同一套按钮：点哪儿都写回 prefs.webpMode，两处即时同步
-        WebpModeChips(selected = webpMode, onSelect = { m ->
-            webpMode = m
-            prefs.webpMode = m
-            // 自动档已内置内容判别，「智能格式建议」的手动提示成为死开关，自动关闭
-            if (m == 3 && smartSuggest) {
-                smartSuggest = false
-                prefs.smartSuggest = false
-            }
-        }, modifier = Modifier.padding(top = 8.dp))
-
-        Text(
-            "编码力度（method）",
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(top = 8.dp)
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = webpMethod == 4,
-                onClick = { webpMethod = 4; prefs.webpMethod = 4 },
-                label = { Text("m4 均衡") },
-                colors = chipColors
-            )
-            FilterChip(
-                selected = webpMethod == 6,
-                onClick = {
-                    webpMethod = 6
-                    prefs.webpMethod = 6
-                    Toast.makeText(context, "m6：实测慢约 7 倍，体积只再小约 4%；批量不建议", Toast.LENGTH_LONG).show()
-                },
-                label = { Text("m6 强力") },
-                colors = chipColors
-            )
-        }
-        Text(
-            "实测（38 张约 1 MP 的 PNG，四路并行，q80）：m4 用 2.8 秒 / 5.3 MB，m6 用 19.4 秒 / 5.1 MB" +
-                "——慢 7 倍，体积只小 4%。并行提速靠多核算力，m6 每张已把 CPU 吃满，" +
-                "四路并行几乎帮不上忙，所以差距被放大到 7 倍。m6 只适合少量大图慢慢压。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp)
-        )
-
-        SwitchRow(
-            title = "锐利色彩转换（sharp_yuv）",
-            desc = if (webpMode == 0) {
-                "改进彩色图的 RGB→YUV 色度转换，彩色文字/细线等边缘更干净；正文照片提升很小、" +
-                    "体积略增、编码变慢约一倍。纯黑白/灰度图没有色度信息，开关输出完全相同（正常现象）。" +
-                    "仅「有损」档生效"
-            } else if (webpMode == 3) {
-                "自动档逐张判别：彩色照片判为有损时生效；截图/图形判为近无损、或纯灰度图时会被忽略，" +
-                    "输出与关闭完全相同"
-            } else {
-                "⚠ 当前「${if (webpMode == 1) "近无损" else "无损"}」档 libwebp 不走有损色度转换，" +
-                    "sharp_yuv 不生效，输出与关闭完全相同。要用它请切到「有损·质量」"
-            },
-            checked = sharpYuv
-        ) {
-            sharpYuv = it
-            prefs.sharpYuv = it
-            if (it && webpMode != 0) {
-                Toast.makeText(
-                    context,
-                    "sharp_yuv 仅在「有损·质量」档生效；当前档位下输出不会有任何变化",
-                    Toast.LENGTH_LONG
-                ).show()
-            } else if (it) {
-                Toast.makeText(
-                    context,
-                    "对有色图生效，体积可能略增；纯灰度图不会有变化",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-
-        SwitchRow(
-            title = "小图跳过转 WebP",
-            desc = "原 JPG/PNG 小于 50KB 就不转换，原样复制到输出目录；这类图已被压得很狠，再转只会二次损失",
-            checked = skipSmallWebp
-        ) {
-            skipSmallWebp = it
-            prefs.skipSmallWebp = it
-        }
-
-        SwitchRow(
-            title = "智能格式建议",
-            desc = if (webpMode == 3) {
-                "自动模式已内置内容判别，无需此提示；切回手动模式后可重新开启"
-            } else {
-                "批量导入截图/图形时，在参数面板顶部提示改用无损"
-            },
-            checked = smartSuggest && webpMode != 3,
-            enabled = webpMode != 3
-        ) {
-            smartSuggest = it
-            prefs.smartSuggest = it
-        }
-
+        SectionEntry(
+            title = "WebP 编码",
+            summary = "模式、编码力度、sharp_yuv 与小图跳过",
+            count = "5 项"
+        ) { openPage("WebP 编码模式") }
         Divider()
 
         SectionTitle("拍摄信息")
@@ -556,37 +665,11 @@ fun SettingsScreen(
         Divider()
 
         SectionTitle("权限与保活")
-
-        PermissionRow(
-            label = "所有文件访问权限",
-            detail = if (permGranted) "已授权，可写任意目录" else "未授权，无法写入任意目录",
-            ok = permGranted,
-            buttonText = if (permGranted) "重新授权" else "去授权"
-        ) { Storage.openAllFilesSettings(context) }
-
-        PermissionRow(
-            label = "忽略电池优化",
-            detail = if (batteryFree) {
-                "已加入白名单，后台不易被掐"
-            } else {
-                "未加入白名单，长时间压缩可能被系统中断"
-            },
-            ok = batteryFree,
-            buttonText = if (batteryFree) "查看" else "去设置"
-        ) {
-            Storage.requestIgnoreBatteryOptimizations(context)
-            batteryFree = Storage.isIgnoringBatteryOptimizations(context)
-        }
-
-        SwitchRow(
-            title = "压缩时保持前台服务",
-            desc = "Android 15 起前台服务每日有累计时长上限",
-            checked = keepAlive
-        ) {
-            keepAlive = it
-            prefs.keepAlive = it
-        }
-
+        SectionEntry(
+            title = "权限与保活",
+            summary = "文件权限、电池优化、完成通知与前台服务",
+            count = "4 项"
+        ) { openPage("权限与保活") }
         Divider()
 
         SectionTitle("关于")
@@ -632,6 +715,7 @@ fun SettingsScreen(
         )
 
         Spacer(Modifier.height(32.dp))
+        }
     }
 
     if (showDirDialog) {
@@ -872,6 +956,56 @@ private fun PresetEditorDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SectionPageHeader(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                Icons.Filled.KeyboardArrowLeft,
+                contentDescription = "返回设置",
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Text(title, style = MaterialTheme.typography.headlineSmall)
+    }
+}
+
+@Composable
+private fun SectionEntry(
+    title: String,
+    summary: String,
+    count: String,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            count,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 2.dp)
+        )
     }
 }
 

@@ -332,8 +332,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     scheduleSave()
                 }
                 lastResult = result
-                // 用户多半已经切走，结果得能追回来
-                Notifier.done(ctx, result)
+                // 用户多半已经切走，结果得能追回来；总开关关掉就不发
+                if (prefs.notifyDone) Notifier.done(ctx, result)
                 recomputeSuggestion()
             } finally {
                 running = false

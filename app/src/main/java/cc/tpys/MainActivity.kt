@@ -58,6 +58,7 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     // 主题状态提升到顶层：设置页改色板/明暗时同步这里，立即重组整棵界面
     var themeMode by remember { mutableIntStateOf(prefs.themeMode) }
     var paletteId by remember { mutableStateOf(prefs.paletteId) }
+    var compactMode by rememberSaveable { mutableStateOf(prefs.compactMode) }
     val scope = rememberCoroutineScope()
 
     // 两个 tab 的滚动位置提升到顶层：切换 tab 时 Screen 会离开组合，
@@ -156,12 +157,22 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
         ) { inner ->
             Box(Modifier.fillMaxSize().padding(inner)) {
                 when (tab) {
-                    0 -> ProcessScreen(vm = vm, prefs = prefs, listState = homeListState)
+                    0 -> ProcessScreen(
+                        vm = vm,
+                        prefs = prefs,
+                        listState = homeListState,
+                        compactMode = compactMode
+                    )
                     else -> SettingsScreen(
                         prefs = prefs,
                         vm = vm,
                         scrollState = settingsScrollState,
                         barLabel = barLabel,
+                        compactMode = compactMode,
+                        onCompactModeChange = {
+                            compactMode = it
+                            prefs.compactMode = it
+                        },
                         onBarLabelChange = {
                             barLabel = it
                             prefs.barLabel = it

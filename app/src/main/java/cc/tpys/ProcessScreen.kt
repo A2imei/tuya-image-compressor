@@ -228,7 +228,8 @@ private fun EngineChip(
 fun ProcessScreen(
     vm: MainViewModel,
     prefs: Prefs,
-    listState: LazyListState
+    listState: LazyListState,
+    compactMode: Boolean
 ) {
     val context = LocalContext.current
     var needPermission by remember { mutableStateOf(!Storage.hasAllFilesAccess()) }
@@ -317,7 +318,8 @@ fun ProcessScreen(
     /** 开始压缩 / 只重试失败项，统一从这里取当前设置 */
     fun startRun(onlyFailed: Boolean) {
         runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            if (prefs.notifyDone &&
+                android.os.Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED &&
                 !prefs.notifAsked
@@ -404,6 +406,7 @@ fun ProcessScreen(
         Column(Modifier.fillMaxSize()) {
             Header(
                 vm = vm,
+                compact = compactMode,
                 selecting = selecting,
                 selectedCount = selected.size,
                 failedCount = vm.items.count { it.state == ItemState.Failed },
@@ -435,11 +438,13 @@ fun ProcessScreen(
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Text("需要「所有文件访问权限」", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "用于读取原图并写入你指定的输出目录。仅本机处理，应用不联网。",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
+                        if (!compactMode) {
+                            Text(
+                                "用于读取原图并写入你指定的输出目录。仅本机处理，应用不联网。",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
                         Row(
                             Modifier.padding(top = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -476,6 +481,7 @@ fun ProcessScreen(
                         if (suggestion != null) {
                             SuggestionBanner(
                                 suggestion,
+                                compact = compactMode,
                                 onApply = {
                                     // 截图/图形：无损 WebP 比 PNG 小得多，像素还一模一样
                                     prefs.webpMode = 2
@@ -487,6 +493,7 @@ fun ProcessScreen(
                         }
                         ParamsBody(
                             params = params,
+                            compact = compactMode,
                             presets = listOf(prefs.preset1, prefs.preset2),
                             engine = engine,
                             onEngineChange = { e ->
@@ -531,25 +538,31 @@ fun ProcessScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text("还没有选择图片", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                vm.message
-                                    ?: "点击下方「文件」从相册多选，或「文件夹」整目录导入",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                            Text(
-                                (if (multiSelect) {
-                                    "长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
-                                } else {
-                                    "顶栏「排序」可自动排列"
-                                }) + "\n当前：${if (engine == 0) "图压模式" else "系统模式"}（长按上方「图压/系统」看区别）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 10.dp)
-                            )
+                            val emptyHint = vm.message
+                                ?: if (compactMode) null
+                                else "点击下方「文件」从相册多选，或「文件夹」整目录导入"
+                            if (emptyHint != null) {
+                                Text(
+                                    emptyHint,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            if (!compactMode) {
+                                Text(
+                                    (if (multiSelect) {
+                                        "长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
+                                    } else {
+                                        "顶栏「排序」可自动排列"
+                                    }) + "\n当前：${if (engine == 0) "图压模式" else "系统模式"}（长按上方「图压/系统」看区别）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
                         }
                     }
                 } else {
@@ -646,6 +659,7 @@ fun ProcessScreen(
                 vm = vm,
                 needPermission = needPermission,
                 clearSwipePx = rowHeightPx.floatValue,
+                compact = compactMode,
                 onPickFiles = {
                     picker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -666,6 +680,7 @@ fun ProcessScreen(
 @Composable
 private fun Header(
     vm: MainViewModel,
+    compact: Boolean,
     selecting: Boolean,
     selectedCount: Int,
     failedCount: Int,
@@ -698,13 +713,15 @@ private fun Header(
             verticalArrangement = Arrangement.Center
         ) {
             if (selecting) {
-                Text(
-                    if (selectedCount > 0) "已选 $selectedCount 张" else "拖动右侧把手排序 · 勾选后删除",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!compact || selectedCount > 0) {
+                    Text(
+                        if (selectedCount > 0) "已选 $selectedCount 张" else "拖动右侧把手排序 · 勾选后删除",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             } else {
                 if (vm.items.isNotEmpty()) {
                     Text(
@@ -886,7 +903,7 @@ private fun ReportCard(r: Result) {
 
 /** 格式建议条：只提示、不擅自改参数，用户点「应用」才切过去 */
 @Composable
-private fun SuggestionBanner(s: Suggestion, onApply: () -> Unit) {
+private fun SuggestionBanner(s: Suggestion, compact: Boolean, onApply: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         shape = RoundedCornerShape(10.dp),
@@ -901,11 +918,13 @@ private fun SuggestionBanner(s: Suggestion, onApply: () -> Unit) {
                     "检测到 ${s.graphicCount} 张截图/图形",
                     style = MaterialTheme.typography.labelLarge
                 )
-                Text(
-                    "这类图用无损更划算：体积更小，文字边缘不糊",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!compact) {
+                    Text(
+                        "这类图用无损更划算：体积更小，文字边缘不糊",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             TextButton(onClick = onApply) { Text("应用") }
         }
@@ -916,6 +935,7 @@ private fun SuggestionBanner(s: Suggestion, onApply: () -> Unit) {
 @Composable
 internal fun ParamsBody(
     params: Params,
+    compact: Boolean = false,
     presets: List<Preset> = emptyList(),
     showActions: Boolean = true,
     /** 预设编辑里不需要尺寸模式：预设固定按「宽×高」存 */
@@ -1062,12 +1082,14 @@ internal fun ParamsBody(
             kbText = t
             onApply(params.copy(targetKB = t.toIntOrNull()?.coerceAtLeast(0) ?: 0))
         }
-        Text(
-            "先降质量，仍超标才缩尺寸；仅对 JPG / WEBP 生效",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp)
-        )
+        if (!compact) {
+            Text(
+                "先降质量，仍超标才缩尺寸；仅对 JPG / WEBP 生效",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
 
         Spacer(Modifier.height(5.dp))
 
@@ -1089,12 +1111,14 @@ internal fun ParamsBody(
                 v >= 1 -> onApply(params.copy(quality = v))
             }
         }
-        Text(
-            "数值越高画质越好、体积越大",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp)
-        )
+        if (!compact) {
+            Text(
+                "数值越高画质越好、体积越大",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
 
         Spacer(Modifier.height(6.dp))
 
@@ -1172,17 +1196,19 @@ internal fun ParamsBody(
             }
         }
 
-        Text(
-            when (mode) {
-                1 -> "长边不超过该值，等比缩小；小图不会被放大"
-                2 -> "短边不超过该值，等比缩小；适合统一缩略图尺寸"
-                3 -> "按原图比例缩小到该百分比，100% 等于原尺寸"
-                else -> "超过该尺寸的等比缩小，小图不会被放大；留空表示不限"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp)
-        )
+        if (!compact) {
+            Text(
+                when (mode) {
+                    1 -> "长边不超过该值，等比缩小；小图不会被放大"
+                    2 -> "短边不超过该值，等比缩小；适合统一缩略图尺寸"
+                    3 -> "按原图比例缩小到该百分比，100% 等于原尺寸"
+                    else -> "超过该尺寸的等比缩小，小图不会被放大；留空表示不限"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
 
         if (showActions) {
             Spacer(Modifier.height(6.dp))
@@ -1752,6 +1778,7 @@ private fun ActionBar(
     vm: MainViewModel,
     needPermission: Boolean,
     clearSwipePx: Float,
+    compact: Boolean,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onStart: () -> Unit
@@ -1883,7 +1910,7 @@ private fun ActionBar(
                 }
 
                 // 上滑清空是新手势，列表非空时给一行常驻说明，避免被当成列表自己消失。
-                if (!vm.running && vm.items.isNotEmpty()) {
+                if (!vm.running && vm.items.isNotEmpty() && !compact) {
                     Text(
                         "按住「文件 / 文件夹」上滑一行松手：清空当前列表",
                         style = MaterialTheme.typography.labelSmall,
@@ -1892,7 +1919,7 @@ private fun ActionBar(
                     )
                 }
 
-                if (needPermission) {
+                if (needPermission && !compact) {
                     Text(
                         "未授权时写入可能失败",
                         style = MaterialTheme.typography.labelSmall,

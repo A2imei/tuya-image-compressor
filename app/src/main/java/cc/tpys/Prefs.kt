@@ -335,6 +335,11 @@ class Prefs(context: Context) {
     var showMeta: Boolean
         get() = sp.getBoolean(KEY_SHOW_META, true)
         set(v) = sp.edit().putBoolean(KEY_SHOW_META, v).apply()
+    /** 简洁模式：隐藏主页说明性小字，默认关，保留操作、状态与结果数据。 */
+    var compactMode: Boolean
+        get() = sp.getBoolean(KEY_COMPACT_MODE, false)
+        set(v) = sp.edit().putBoolean(KEY_COMPACT_MODE, v).apply()
+
 
     /** 预览里左右对比原图与输出 */
     var comparePreview: Boolean
@@ -350,6 +355,11 @@ class Prefs(context: Context) {
     var smartSuggest: Boolean
         get() = sp.getBoolean(KEY_SMART_SUGGEST, true)
         set(v) = sp.edit().putBoolean(KEY_SMART_SUGGEST, v).apply()
+
+    /** 压缩完成后是否发通知；默认开，保持原有行为。 */
+    var notifyDone: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY_DONE, true)
+        set(v) = sp.edit().putBoolean(KEY_NOTIFY_DONE, v).apply()
 
     /** 只问一次通知权限，别每次点开始都弹 */
     var notifAsked: Boolean
@@ -485,11 +495,13 @@ class Prefs(context: Context) {
         const val KEY_STRONG_COMPRESS = "strong_compress" // 旧版强压开关，已迁移到 webp_method/sharp_yuv，保留仅为兼容读取
         const val KEY_SKIP_SMALL_WEBP = "skip_small_webp"
         const val KEY_SHOW_META = "show_meta"
+        const val KEY_COMPACT_MODE = "compact_mode"
         const val KEY_COMPARE = "compare_preview"
         const val KEY_BATCH_DIR = "batch_dir"
         const val KEY_SMART_SUGGEST = "smart_suggest"
         const val KEY_KEEP_ICC = "keep_icc"
         const val KEY_NOTIF_ASKED = "notif_asked"
+        const val KEY_NOTIFY_DONE = "notify_done"
         const val KEY_SKIP_ANIM = "skip_anim"
         const val KEY_SKIP_HDR = "skip_hdr"
         const val KEY_PRESET_1 = "preset_1"
