@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -275,7 +276,7 @@ fun ProcessScreen(
     val showMeta = prefs.showMeta
     val comparePreview = prefs.comparePreview
 
-    // 列表被清空（含长按底栏清空）时，选择态一并结束
+    // 列表被清空（含底栏上滑清空）时，选择态一并结束
     LaunchedEffect(vm.items.size) {
         if (vm.items.isEmpty() && selecting) exitSelect()
         // 已删掉的项不该留在选中集合里
@@ -542,7 +543,7 @@ fun ProcessScreen(
                                 (if (multiSelect) {
                                     "长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
                                 } else {
-                                    "顶栏「排序」可自动排列 · 长按底栏「主页」1 秒清空"
+                                    "顶栏「排序」可自动排列"
                                 }) + "\n当前：${if (engine == 0) "图压模式" else "系统模式"}（长按上方「图压/系统」看区别）",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
@@ -644,6 +645,7 @@ fun ProcessScreen(
             ActionBar(
                 vm = vm,
                 needPermission = needPermission,
+                clearSwipePx = rowHeightPx.floatValue,
                 onPickFiles = {
                     picker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1749,10 +1751,14 @@ private fun decodePreviewFile(path: String): ImageBitmap? = runCatching {
 private fun ActionBar(
     vm: MainViewModel,
     needPermission: Boolean,
+    clearSwipePx: Float,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onStart: () -> Unit
 ) {
+    val density = LocalDensity.current
+    // 一倍行高用列表项实测高度；列表还没量到时退回 56dp，空列表本来也无需清空。
+    val swipePx = clearSwipePx.takeIf { it > 0f } ?: with(density) { 56.dp.toPx() }
     // 键盘弹起时只有这一条操作区浮到键盘上方；底栏由 Scaffold 收起，不跟着挤。
     // imePadding 放在 Surface 外，浮起来后下方露的是页面背景，像一条悬浮工具条。
     Surface(
@@ -1803,7 +1809,35 @@ private fun ActionBar(
                                     1.dp,
                                     MaterialTheme.colorScheme.outline,
                                     RoundedCornerShape(percent = 50)
-                                ),
+                                )
+                                // 按住「文件/文件夹」上滑超过一倍行高，松手清空列表。
+                                // 普通点按不超过 touch slop，仍交给内部 clickable 打开选择器。
+                                .pointerInput(vm.running, vm.items.size, swipePx) {
+                                    var upward = 0f
+                                    var armed = false
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            upward = 0f
+                                            armed = false
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            upward += dragAmount
+                                            if (!armed && upward <= -swipePx) armed = true
+                                            if (armed) change.consume()
+                                        },
+                                        onDragEnd = {
+                                            if (armed && !vm.running && vm.items.isNotEmpty()) {
+                                                vm.clear()
+                                            }
+                                            upward = 0f
+                                            armed = false
+                                        },
+                                        onDragCancel = {
+                                            upward = 0f
+                                            armed = false
+                                        }
+                                    )
+                                },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -1846,6 +1880,16 @@ private fun ActionBar(
                             modifier = Modifier.weight(1f).height(40.dp)
                         ) { Text("开始压缩") }
                     }
+                }
+
+                // 上滑清空是新手势，列表非空时给一行常驻说明，避免被当成列表自己消失。
+                if (!vm.running && vm.items.isNotEmpty()) {
+                    Text(
+                        "按住「文件 / 文件夹」上滑一行松手：清空当前列表",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
 
                 if (needPermission) {

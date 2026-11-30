@@ -4,9 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
@@ -33,19 +30,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,7 +58,7 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     // 主题状态提升到顶层：设置页改色板/明暗时同步这里，立即重组整棵界面
     var themeMode by remember { mutableIntStateOf(prefs.themeMode) }
     var paletteId by remember { mutableStateOf(prefs.paletteId) }
-    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     // 两个 tab 的滚动位置提升到顶层：切换 tab 时 Screen 会离开组合，
     // 滚动状态若留在 Screen 内部会随之丢失。提到这里与 tab 生命周期解耦；
@@ -94,29 +88,19 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                     ) {
                         NavigationBarItem(
                             selected = tab == 0,
-                            onClick = { tab = 0 },
-                            // 按住 1 秒清空列表：只在 Initial 阶段观察，不抢内部点击
-                            modifier = Modifier.pointerInput(vm.running, vm.items.size) {
-                                awaitEachGesture {
-                                    awaitFirstDown(
-                                        requireUnconsumed = false,
-                                        pass = PointerEventPass.Initial
-                                    )
-                                    val upInTime = withTimeoutOrNull(1000L) {
-                                        waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                                        true
-                                    }
-                                    if (upInTime == null) {
-                                        if (!vm.running && vm.items.isNotEmpty()) {
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.LongPress
-                                            )
-                                            vm.clear()
-                                            tab = 0
+                            onClick = {
+                                if (tab == 0) {
+                                    // 已在主页再点：列表在顶就去底，否则回顶。
+                                    scope.launch {
+                                        val total = homeListState.layoutInfo.totalItemsCount
+                                        if (total > 0) {
+                                            val atTop = homeListState.firstVisibleItemIndex == 0 &&
+                                                homeListState.firstVisibleItemScrollOffset == 0
+                                            homeListState.scrollToItem(if (atTop) total - 1 else 0)
                                         }
-                                        // 吃掉这次手势剩下的部分，避免抬手又触发一次点击
-                                        waitForUpOrCancellation(pass = PointerEventPass.Initial)
                                     }
+                                } else {
+                                    tab = 0
                                 }
                             },
                             colors = NavigationBarItemDefaults.colors(
@@ -138,7 +122,20 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                         )
                         NavigationBarItem(
                             selected = tab == 1,
-                            onClick = { tab = 1 },
+                            onClick = {
+                                if (tab == 1) {
+                                    // 已在设置再点：整页滚到底/顶。
+                                    scope.launch {
+                                        val max = settingsScrollState.maxValue
+                                        if (max > 0) {
+                                            val atTop = settingsScrollState.value <= 0
+                                            settingsScrollState.scrollTo(if (atTop) max else 0)
+                                        }
+                                    }
+                                } else {
+                                    tab = 1
+                                }
+                            },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
