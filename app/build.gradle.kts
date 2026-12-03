@@ -14,8 +14,8 @@ android {
         applicationId = "cc.tpys"
         minSdk = 31
         targetSdk = 37
-        versionCode = 69
-        versionName = "2.4.6"
+        versionCode = 70
+        versionName = "2.4.7"
 
         // 自用，只编自己手机的架构
         ndk {

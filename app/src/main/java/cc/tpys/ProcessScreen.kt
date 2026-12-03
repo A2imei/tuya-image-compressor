@@ -346,9 +346,97 @@ fun ProcessScreen(
         )
     }
 
+    // 删原文件：0=关闭，1=首次确认，2=有未完成项时的再次确认
+    var deleteAsk by remember { mutableIntStateOf(0) }
+
+    fun doDeleteOriginals() {
+        deleteAsk = 0
+        vm.deleteOriginals { r ->
+            val msg = when {
+                r.deleted == 0 && r.failed > 0 ->
+                    "删除失败：${r.failed} 个文件没删掉，检查「所有文件访问权限」"
+                r.deleted == 0 -> "没有可删除的原文件"
+                r.failed > 0 -> "已删除 ${r.deleted} 个原文件（${fmtSize(r.freed)}），${r.failed} 个失败"
+                else -> "已删除 ${r.deleted} 个原文件，释放 ${fmtSize(r.freed)}"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    if (deleteAsk > 0) {
+        // 打开时取一次快照：对话框里不反复读盘，数字也不会随列表抖动
+        val targets = remember(deleteAsk) { vm.originalItems() }
+        val bytes = targets.sumOf { it.srcSize }
+        // 未完成只算「这次真要删的」：别的待压项不在删除范围，没必要吓人
+        val unfinished = remember(deleteAsk) {
+            targets.count { it.state == ItemState.Pending || it.state == ItemState.Running }
+        }
+        if (deleteAsk == 1) {
+            AlertDialog(
+                onDismissRequest = { deleteAsk = 0 },
+                title = { Text("删除原文件？") },
+                text = {
+                    Column {
+                        Text("将永久删除列表中 ${targets.size} 个原文件，共 ${fmtSize(bytes)}。")
+                        Text(
+                            "压缩结果仍在输出目录，不受影响；列表中这些文件会一并移除。此操作无法撤销。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        if (!Storage.hasAllFilesAccess()) {
+                            Text(
+                                "当前没有「所有文件访问权限」，删除可能失败。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (unfinished > 0) deleteAsk = 2 else doDeleteOriginals()
+                    }) { Text("继续", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteAsk = 0 }) { Text("取消") }
+                }
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { deleteAsk = 0 },
+                title = { Text("还有 $unfinished 个未完成") },
+                text = {
+                    Column {
+                        Text(
+                            "其中 $unfinished 个文件还没压缩完成（排队或正在处理）。" +
+                                "删掉原图后不会有压缩结果，原图也无法恢复。"
+                        )
+                        if (targets.size > unfinished) {
+                            Text(
+                                "只有完成压缩的那 ${targets.size - unfinished} 个，输出目录里才有对应结果。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { doDeleteOriginals() }) {
+                        Text("仍然删除", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteAsk = 0 }) { Text("取消") }
+                }
+            )
+        }
+    }
+
     if (showFolderPicker) {
-        FolderPickerDialog(
-            startDir = prefs.inputDir?.let { File(it) },
+        FolderPickerDialog(            startDir = prefs.inputDir?.let { File(it) },
             onDismiss = { showFolderPicker = false },
             onPick = { files, dir ->
                 prefs.inputDir = dir.absolutePath
@@ -519,6 +607,19 @@ fun ProcessScreen(
                                     ).show()
                                 }
                             },
+                            onDeleteOriginals = if (vm.hasOriginals()) {
+                                {
+                                    if (vm.running) {
+                                        Toast.makeText(
+                                            context,
+                                            "压缩进行中，等这批跑完再删",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        deleteAsk = 1
+                                    }
+                                }
+                            } else null,
                             webpMode = webpMode,
                             onWebpModeChange = { m ->
                                 webpMode = m
@@ -947,6 +1048,8 @@ internal fun ParamsBody(
     /** 伪装后缀开关；仅主页传入。预设编辑器不传，标题右侧的开关就不出现 */
     keepOriginalExt: Boolean = false,
     onKeepOriginalExtChange: ((Boolean) -> Unit)? = null,
+    /** 删原文件入口；仅主页在列表里有文件夹导入的原图时传入 */
+    onDeleteOriginals: (() -> Unit)? = null,
     /** WebP 编码模式；仅主页传入。预设编辑器不传，上面的快捷行就不会出现 */
     webpMode: Int = 0,
     onWebpModeChange: ((Int) -> Unit)? = null,
@@ -1030,6 +1133,21 @@ internal fun ParamsBody(
                 // 用于把转换结果原地替换回原文件夹。预设编辑器不传回调 → 不显示。
                 if (onKeepOriginalExtChange != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 删原文件：红字、字号与「伪装」一致，外面套 TextButton 保证
+                        // 触控区是标准按钮尺寸（至少 48dp），不会因为字小点不中。
+                        if (onDeleteOriginals != null) {
+                            TextButton(
+                                onClick = onDeleteOriginals,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
+                            ) {
+                                Text(
+                                    "删原文件",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
                         Text(
                             "伪装",
                             style = MaterialTheme.typography.labelMedium,

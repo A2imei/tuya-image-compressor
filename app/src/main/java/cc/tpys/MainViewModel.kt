@@ -224,6 +224,71 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         suggestion = null
     }
 
+    // ------------------------------------------------------------ 删原文件
+
+    /** 相册选来的图入列时已复制到私有缓存，那不是用户的原图 */
+    private val importCacheRoot: String get() = File(ctx.filesDir, "import_cache").absolutePath
+
+    /** 列表里有没有「文件夹导入」的原文件。只看路径不碰磁盘，可在组合期间调用 */
+    fun hasOriginals(): Boolean = items.any { item ->
+        val p = item.path
+        p != null && !p.startsWith(importCacheRoot)
+    }
+
+    /** 真正可以删的原文件（存在、且不是缓存副本） */
+    fun originalItems(): List<Item> = items.filter { item ->
+        val p = item.path
+        p != null && !p.startsWith(importCacheRoot) && File(p).exists()
+    }
+
+    /** 删除结果：删掉几张、释放多少字节、几张失败 */
+    data class DeleteReport(val deleted: Int, val freed: Long, val failed: Int)
+
+    /**
+     * 删除列表中来自文件夹的原文件。
+     *
+     * 只处理「文件夹导入」的绝对路径——相册那批是 import_cache 里的副本，删了
+     * 只会让列表失去预览。删成功的项同步移出列表：它们的源文件已经没了，
+     * 留着只会是一点就报错的死条目；压缩结果仍在输出目录，不受影响。
+     */
+    fun deleteOriginals(onDone: (DeleteReport) -> Unit = {}) {
+        if (running) return
+        val targets = originalItems()
+        if (targets.isEmpty()) {
+            onDone(DeleteReport(0, 0, 0))
+            return
+        }
+        viewModelScope.launch {
+            val done = withContext(Dispatchers.IO) {
+                var n = 0
+                var freed = 0L
+                var failed = 0
+                val gone = HashSet<String>(targets.size)
+                targets.forEach { item ->
+                    val f = item.path?.let(::File) ?: return@forEach
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        n++
+                        freed += len
+                        gone.add(item.key)
+                    } else {
+                        failed++
+                    }
+                }
+                Pair(DeleteReport(n, freed, failed), gone)
+            }
+            val report = done.first
+            if (done.second.isNotEmpty()) {
+                items.removeAll { it.key in done.second }
+                finished = items.count { it.state != ItemState.Pending && it.state != ItemState.Running }
+                if (items.isEmpty()) lastResult = null
+                recomputeSuggestion()
+                scheduleSave()
+            }
+            onDone(report)
+        }
+    }
+
     // ------------------------------------------------------------ 排序
 
     /**
