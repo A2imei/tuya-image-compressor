@@ -13,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.coroutineContext
@@ -234,75 +235,69 @@ object Compressor {
         val t0 = System.currentTimeMillis()
 
         val total = totalPermits(context, allowParallel)
-        val sem = Semaphore(total)
 
+        // 按「占几个许可」分档，同档内每张图只占 1 个槽（槽数 = total / 档位）。
+        // 旧版用一个 Semaphore 让每张图 while 循环逐个 acquire 多个许可，release 时
+        // 许可是一个一个交给队首的：68 张 5.6MP 图（各要 2 个）同时排队时，会出现
+        // 「每张各拿 1 个、谁都不够 2 个」，前 2 张跑完后就全体卡死（实测停在 2/68）。
+        // 分档后每张图只需 1 个槽，许可不会被拆散，从根上消除死锁。
+        // 档位按需量升序（小图→中图→大图）：先把张数多、单张快的小图消化掉。
         coroutineScope {
-            targets.map { (index, item) ->
-                async {
-                    // 导入阶段就被判定为不处理的（动图）保持原样，不喂给核心。
-                    if (item.gated) {
-                        mutex.withLock { skipped++ }
-                        return@async
-                    }
-
-                    val permits = permitsFor(item, total)
-                    // kotlinx 的 Semaphore 只按单个许可获取；要占 N 个就逐个拿。
-                    // 权重化后：小图拿 1 个（4 路）、中图拿 2 个（2 路）、大图拿满（串行）。
-                    var acquired = 0
-                    try {
-                        while (acquired < permits) {
-                            sem.acquire()
-                            acquired++
-                        }
-                    } catch (e: CancellationException) {
-                        // 中止：把已经拿到的许可还回去，避免其他任务永久等待
-                        repeat(acquired) { sem.release() }
-                        throw e
-                    }
-
-                    try {
-                        // 拿到许可后、开工前再确认没被中止
-                        if (!coroutineContext.isActive) {
-                            mutex.withLock { cancelled = true }
+            for ((permits, group) in targets.groupBy { permitsFor(it.second, total) }.toSortedMap()) {
+                val lanes = (total / permits).coerceAtLeast(1)
+                val sem = Semaphore(lanes)
+                group.map { (index, item) ->
+                    async {
+                        // 导入阶段就被判定为不处理的（动图）保持原样，不喂给核心。
+                        if (item.gated) {
+                            mutex.withLock { skipped++ }
                             return@async
                         }
-                        // 立刻把这一行标成「处理中」，让 UI 有反馈
-                        mutex.withLock {
-                            onItem(index, item.copy(state = ItemState.Running, note = null))
-                        }
-                        val stat = processOne(context, item, p, out, writeDir, usedNames, mutex)
-                        // 单张结果汇总到共享计数，并把最终状态写回列表
-                        mutex.withLock {
-                            when (stat.state) {
-                                ItemState.Done -> {
-                                    done++
-                                    srcBytes += item.srcSize
-                                    outBytes += stat.outSize
-                                    saved += (item.srcSize - stat.outSize).coerceAtLeast(0)
-                                    if (firstOutput == null) firstOutput = stat.outPath
+
+                        sem.withPermit {
+                            try {
+                                // 拿到槽位后、开工前再确认没被中止
+                                if (!coroutineContext.isActive) {
+                                    mutex.withLock { cancelled = true }
+                                    return@withPermit
                                 }
-                                ItemState.Skipped -> skipped++
-                                ItemState.Failed -> failed++
-                                else -> {}
+                                // 立刻把这一行标成「处理中」，让 UI 有反馈
+                                mutex.withLock {
+                                    onItem(index, item.copy(state = ItemState.Running, note = null))
+                                }
+                                val stat = processOne(context, item, p, out, writeDir, usedNames, mutex)
+                                // 单张结果汇总到共享计数，并把最终状态写回列表
+                                mutex.withLock {
+                                    when (stat.state) {
+                                        ItemState.Done -> {
+                                            done++
+                                            srcBytes += item.srcSize
+                                            outBytes += stat.outSize
+                                            saved += (item.srcSize - stat.outSize).coerceAtLeast(0)
+                                            if (firstOutput == null) firstOutput = stat.outPath
+                                        }
+                                        ItemState.Skipped -> skipped++
+                                        ItemState.Failed -> failed++
+                                        else -> {}
+                                    }
+                                    onItem(index, stat)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                // 兜底：单张意外异常不拖垮整批
+                                mutex.withLock {
+                                    failed++
+                                    onItem(
+                                        index,
+                                        item.copy(state = ItemState.Failed, note = e.message ?: "处理异常")
+                                    )
+                                }
                             }
-                            onItem(index, stat)
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        // 兜底：单张意外异常不拖垮整批
-                        mutex.withLock {
-                            failed++
-                            onItem(
-                                index,
-                                item.copy(state = ItemState.Failed, note = e.message ?: "处理异常")
-                            )
-                        }
-                    } finally {
-                        repeat(permits) { sem.release() }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
         }
 
         Result(

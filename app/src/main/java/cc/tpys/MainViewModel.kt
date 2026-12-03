@@ -441,8 +441,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (prefs.notifyDone) Notifier.done(ctx, result)
                 recomputeSuggestion()
             } catch (t: Throwable) {
-                AppLog.e("CRASH", "批次异常：${t.javaClass.name}: ${t.message}")
-                t.stackTrace?.take(8)?.forEach { AppLog.e("CRASH", "  at $it") }
+                // 协程取消（点「中止」/页面退出）不是崩溃：R8 下类名会被混淆成
+                // wa0、消息变成「se1 was cancelled」，且没有栈帧——别再记成 CRASH 吓人。
+                // Compressor 内部对 CancellationException 是原样上抛的，到这里仍未写字。
+                if (t is kotlinx.coroutines.CancellationException) {
+                    AppLog.i("CANCEL", "批次取消（中止或页面退出）· 已完成 $finished 张 · 剩余 ${items.size - finished} 张待处理")
+                } else {
+                    AppLog.e("CRASH", "批次异常：${t.javaClass.name}: ${t.message}")
+                    t.stackTrace?.take(8)?.forEach { AppLog.e("CRASH", "  at $it") }
+                }
                 throw t
             } finally {
                 running = false
@@ -460,6 +467,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 中止：正在跑的那张会跑完，剩下的保持待处理 */
     fun cancel() {
+        AppLog.i("CANCEL", "用户点了中止 · 已完成 $finished 张")
         job?.cancel()
         items.indices.forEach { i ->
             if (items[i].state == ItemState.Running) {
