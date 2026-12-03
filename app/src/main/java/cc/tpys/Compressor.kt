@@ -116,23 +116,48 @@ data class OutOptions(
 /**
  * 批量压缩：按像素分档的有界并行。
  *
- * 并发度用「许可」表示，总许可默认 4：
- * - <5MP（截图/插画）占 1 个 → 最多 4 张同时跑；
- * - 5~12MP（普通照片）占 2 个 → 最多 2 张同时跑；
- * - >12MP（大图）占满 → 独占，等价串行。
- * 混合批次按许可自动平衡（大图独占、小图填满空隙）。
+ * 并发度用「槽位」表示，总槽位默认 4：
+ * - <5MP（截图/插画）占 1 个 → 该档最多 4 张同时跑；
+ * - 5~12MP（普通照片）占 2 个 → 该档最多 2 张同时跑；
+ * - >12MP（大图）占满 → 该档串行。
+ *
+ * 档位之间是**分段串行**：小图档全部跑完才进中图档，中图跑完才进大图档。
+ * 同档内每张图只占 1 个槽、槽数固定，所以许可不会被拆成「每张各拿一半」——
+ * 那正是 2.4.9 之前 68 张 5.6MP 图停在 2/68 的死锁成因。
+ * 代价是大图要等小图批次结束；换来的是任意时刻的并发度与内存峰值都可预测。
  *
  * 内存为什么这样分：实测单张编码峰值约 30MB/MP（含 libwebp 工作内存，
  * 解码只占很小一部分）。5MP×4 路≈660MB，`totalPermits` 会按设备总内存
- * 把总许可降到 3/2/1，避免中低端机 native 内存被系统回收。
+ * 把总槽位降到 3/2/1，避免中低端机 native 内存被系统回收。
  */
 object Compressor {
 
     /** 转 WebP 时的「小图」阈值：原 JPG/PNG 小于它就不转，原样复制 */
     private const val SMALL_WEBP_BYTES = 50 * 1024
 
-    /** 并行总许可上限：小图 1（4 路）/ 中图 2（2 路）/ 大图占满（串行） */
+    /** 并行总槽位上限：小图 1（4 路）/ 中图 2（2 路）/ 大图占满（串行） */
     private const val MAX_PERMITS = 4
+
+    /**
+     * 批次级中止信号。
+     *
+     * 协程取消（`job.cancel()`）只能打断挂起点，而读文件、解码、编码、写文件
+     * 全是阻塞调用，一旦进去就会跑到底。所以另设一个可见标志：点中止时置位，
+     * 调度层在「开工前 / 写文件前 / 回写列表前」三处检查，保证不会出现
+     * 「已经点了中止，列表还在变、输出目录还在长文件」。
+     *
+     * 只由主线程（VM.cancel）置位、调度线程只读，`@Volatile` 足够。
+     */
+    @Volatile
+    private var abortRequested = false
+
+    /** 是否已请求中止；VM 与 onItem 回调都读它，避免中止后又写回状态 */
+    val aborting: Boolean get() = abortRequested
+
+    /** 请求中止：不再派新任务，在途任务在下一个检查点收手 */
+    fun requestAbort() {
+        abortRequested = true
+    }
 
     /**
      * 这张图占几个并发许可（已按设备总许可封顶）。
@@ -176,10 +201,24 @@ object Compressor {
      * UI 用它来同步交互：并发时「跳过本张」和逐张进度都不再成立
      * ——它们背后是进程级的单一 PROGRESS/SKIP 全局量，多张同时跑会互相踩。
      */
+    /**
+     * 这批会不会真的出现「两张以上同时跑」。
+     *
+     * UI 用它来同步交互：并发时「跳过本张」和逐张进度都不再成立
+     * ——它们背后是进程级的单一 PROGRESS/SKIP 全局量，多张同时跑会互相踩。
+     *
+     * 判定必须按档位模拟：只看「有没有小图」会把「1 张小图 + 多张大图」
+     * 误判成并行，那种批次实际是「小图档单张跑 → 大图档串行」，
+     * 全程并发度只有 1，却白白禁用了跳过和逐张进度。
+     */
     fun willRunParallel(context: Context, items: List<Item>, allowParallel: Boolean = true): Boolean {
         val total = totalPermits(context, allowParallel)
         if (total <= 1) return false
-        return items.any { !it.gated && permitsFor(it, total) < total }
+        return items.filter { !it.gated }
+            .groupBy { permitsFor(it, total) }
+            .any { (permits, group) ->
+                group.size >= 2 && (total / permits).coerceAtLeast(1) >= 2
+            }
     }
 
     /**
@@ -215,6 +254,9 @@ object Compressor {
         allowParallel: Boolean = true,
         onItem: (index: Int, Item) -> Unit
     ): Result = withContext(Dispatchers.IO) {
+        // 新批次复位中止标志：上一批的请求不能漏到这一批
+        abortRequested = false
+
         // 开了批次子目录就整批写同一个目录，建一次就够
         val writeDir = if (batchDir) batchDirOf(outDir, retry) else outDir
         if (!writeDir.exists()) writeDir.mkdirs()
@@ -226,7 +268,6 @@ object Compressor {
         var skipped = 0
         var failed = 0
         var saved = 0L
-        var cancelled = false
         var firstOutput: String? = null
         var srcBytes = 0L
         var outBytes = 0L
@@ -244,30 +285,39 @@ object Compressor {
         // 档位按需量升序（小图→中图→大图）：先把张数多、单张快的小图消化掉。
         coroutineScope {
             for ((permits, group) in targets.groupBy { permitsFor(it.second, total) }.toSortedMap()) {
+                if (abortRequested) break
                 val lanes = (total / permits).coerceAtLeast(1)
                 val sem = Semaphore(lanes)
                 group.map { (index, item) ->
                     async {
-                        // 导入阶段就被判定为不处理的（动图）保持原样，不喂给核心。
+                        // 导入阶段就被判定为不处理的（动图 / Ultra HDR）保持原样，不喂给核心。
+                        // 但仍回调一次 onItem：进度分母是 items.size，不回调这整批就会
+                        // 永远差这几张，顶栏 X/Y 与结果卡也会对不上。
                         if (item.gated) {
-                            mutex.withLock { skipped++ }
+                            mutex.withLock {
+                                skipped++
+                                onItem(index, item)
+                            }
                             return@async
                         }
+                        // 已请求中止：不再开工新的
+                        if (abortRequested) return@async
 
                         sem.withPermit {
                             try {
                                 // 拿到槽位后、开工前再确认没被中止
-                                if (!coroutineContext.isActive) {
-                                    mutex.withLock { cancelled = true }
-                                    return@withPermit
-                                }
+                                if (abortRequested || !coroutineContext.isActive) return@withPermit
                                 // 立刻把这一行标成「处理中」，让 UI 有反馈
                                 mutex.withLock {
+                                    if (abortRequested) return@withLock
                                     onItem(index, item.copy(state = ItemState.Running, note = null))
                                 }
+                                // null = 途中被中止：这张不算结果，也不回写列表
                                 val stat = processOne(context, item, p, out, writeDir, usedNames, mutex)
+                                    ?: return@withPermit
                                 // 单张结果汇总到共享计数，并把最终状态写回列表
                                 mutex.withLock {
+                                    if (abortRequested) return@withLock
                                     when (stat.state) {
                                         ItemState.Done -> {
                                             done++
@@ -285,7 +335,8 @@ object Compressor {
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) {
-                                // 兜底：单张意外异常不拖垮整批
+                                // 兜底：单张意外异常不拖垮整批；已中止就不必再写状态
+                                if (abortRequested) return@withPermit
                                 mutex.withLock {
                                     failed++
                                     onItem(
@@ -306,7 +357,6 @@ object Compressor {
             failed = failed,
             savedBytes = saved,
             outDir = writeDir.absolutePath,
-            cancelled = cancelled,
             firstOutput = firstOutput,
             elapsedMs = System.currentTimeMillis() - t0,
             srcBytes = srcBytes,
@@ -315,10 +365,14 @@ object Compressor {
     }
 
     /**
-     * 处理单张，返回最终状态。写文件、生成文件名都在 [mutex] 里做，
+     * 处理单张。写文件、生成文件名都在 [mutex] 里做，
      * 避免两路同时算出同名、或同时写同一目标。
      *
      * 编码本身（nativeCompressBytes / SystemCodec）在锁外并行跑。
+     *
+     * 返回 `null` 表示**途中被中止**：这张不产出结果，也不回写列表。
+     * 阻塞式解码/编码无法被协程取消打断，所以只能在阶段边界收手——
+     * 读文件后、解码前、编码后写盘前各设一个检查点，尽量少做无用功。
      */
     private suspend fun processOne(
         context: Context,
@@ -328,7 +382,7 @@ object Compressor {
         writeDir: File,
         usedNames: MutableSet<String>,
         mutex: Mutex
-    ): Item {
+    ): Item? {
         // 上一张的「跳过」请求不能漏到这一张。并行时 UI 已隐藏「跳过本张」，
         // SKIP 保持 false，这里清一遍只是维持串行路径的既有语义，无害。
         ImageBridge.clearSkip()
@@ -347,6 +401,9 @@ object Compressor {
 
         if (src.isEmpty()) return item.copy(state = ItemState.Failed, note = "空文件")
 
+        // 读大文件本身就要几百毫秒，读完发现已中止就别再往下解码了
+        if (abortRequested) return null
+
         val isHeif = HeifReader.matches(src)
 
         // 转 WebP 时的「小图保护」：原 JPG/PNG 本就被高度压缩，再转 WebP
@@ -356,38 +413,39 @@ object Compressor {
             (item.format == "JPG" || item.format == "PNG") &&
             src.size < SMALL_WEBP_BYTES
         ) {
-            val written = runCatching {
+            val f = try {
                 mutex.withLock {
+                    // 写盘前最后一道闸：中止了就不落文件
+                    if (abortRequested) return null
                     val raw = Storage.outputName(item.name, null, out.suffixMode)
                     val fileName = Storage.uniqueInBatch(raw, usedNames)
                     val target = Storage.target(writeDir, fileName, out.overwrite)
-                    target.writeBytes(src)
+                    writeAtomic(target, src)
                     usedNames.add(target.name)
                     target
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return item.copy(state = ItemState.Failed, note = "复制失败：${e.message}")
             }
-            return written.fold(
-                onSuccess = { f ->
-                    val outSize = f.length()
-                    runCatching {
-                        MediaScannerConnection.scanFile(
-                            context, arrayOf(f.absolutePath), null, null
-                        )
-                    }
-                    item.copy(
-                        state = ItemState.Skipped,
-                        outSize = outSize,
-                        outPath = f.absolutePath,
-                        note = "原图小于50KB，已原样复制（跳过转WebP）"
-                    )
-                },
-                onFailure = { e -> item.copy(state = ItemState.Failed, note = "复制失败：${e.message}") }
+            runCatching {
+                MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), null, null)
+            }
+            return item.copy(
+                state = ItemState.Skipped,
+                outSize = f.length(),
+                outPath = f.absolutePath,
+                note = "原图小于50KB，已原样复制（跳过转WebP）"
             )
         }
 
         // HEIC / AVIF 必须先在系统侧解码（核心库没有这两种解码器），
         // 解出的像素再交回核心编码，缩放 / 质量搜索 / ICC 回填仍然复用同一条链路。
         val rp = p.resolve(item.width, item.height)
+
+        // 解码 / 编码前再确认一次：这两步是整条链路最耗时的部分
+        if (abortRequested) return null
 
         // 引擎分流：0=图压(Rust 核心) / 1=系统(Android 原生 ImageDecoder+Bitmap.compress)
         val outcome: ImageBridge.Outcome = if (p.engine == 1) {
@@ -434,38 +492,59 @@ object Compressor {
                         note = "压缩后更大，未写出"
                     )
                 }
-                val written = runCatching {
+                val f = try {
                     mutex.withLock {
+                        // 写盘前最后一道闸：中止了就不落文件
+                        if (abortRequested) return null
                         // 伪装后缀开启时 extOverride 传 null → 保留原扩展名，内容仍是新格式
                         val ext = if (out.keepOriginalExt) null else outcome.ext
                         val raw = Storage.outputName(item.name, ext, out.suffixMode)
                         val fileName = Storage.uniqueInBatch(raw, usedNames)
                         val target = Storage.target(writeDir, fileName, out.overwrite)
-                        target.writeBytes(outcome.bytes)
+                        writeAtomic(target, outcome.bytes)
                         usedNames.add(target.name)
                         target
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    return item.copy(state = ItemState.Failed, note = "写入失败：${e.message}")
                 }
-                written.fold(
-                    onSuccess = { f ->
-                        val outSize = f.length()
-                        // 直接写文件不会让图库自己发现新图，补一次扫描
-                        runCatching {
-                            MediaScannerConnection.scanFile(
-                                context, arrayOf(f.absolutePath), null, null
-                            )
-                        }
-                        item.copy(
-                            state = ItemState.Done,
-                            outSize = outSize,
-                            outPath = f.absolutePath
-                        )
-                    },
-                    onFailure = { e ->
-                        item.copy(state = ItemState.Failed, note = "写入失败：${e.message}")
-                    }
+                // 直接写文件不会让图库自己发现新图，补一次扫描
+                runCatching {
+                    MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), null, null)
+                }
+                item.copy(
+                    state = ItemState.Done,
+                    outSize = f.length(),
+                    outPath = f.absolutePath
                 )
             }
+        }
+    }
+
+    /**
+     * 原子写：先写同目录的 `.<name>.tmp`，成功后再 rename 覆盖目标。
+     *
+     * 直接 `writeBytes` 到目标路径时，进程被杀、中止后进程被回收、或存储写满，
+     * 都会在输出目录留下一张**名字合法但内容截断**的图——图库扫描后就是一张
+     * 打不开的坏图，而且看起来像「压缩成功了」。
+     * 同目录 rename 在 Linux 上是原子的：要么旧文件还在，要么完整新文件。
+     */
+    private fun writeAtomic(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: throw IllegalStateException("输出目录不存在")
+        val tmp = File(parent, ".${target.name}.tmp")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                // 个别文件系统不允许覆盖式 rename，退回「删旧 + rename」，最后再兜一次拷贝
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                }
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 }

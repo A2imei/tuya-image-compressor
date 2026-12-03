@@ -55,6 +55,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var parallelActive by mutableStateOf(false)
         private set
 
+    /**
+     * 正在收尾的中止：已请求停止，但在途的那几张还没跑完。
+     *
+     * 中止不能只把 [running] 置 false —— 读文件/解码/编码/写文件都是阻塞调用，
+     * 协程取消打断不了它们。在收尾完成前必须挡住「再次开始」，
+     * 否则旧批次的线程还在跑，两批会同时往同一个列表里写状态。
+     */
+    var stopping by mutableStateOf(false)
+        private set
+
     var lastResult by mutableStateOf<Result?>(null)
         private set
 
@@ -353,7 +363,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         batchDir: Boolean = false,
         onlyFailed: Boolean = false
     ) {
-        if (running) return
+        if (running || stopping) return
         // 图压模式依赖 Rust so；系统模式全走 Android 原生 API，无需核心库
         if (p.engine == 0 && !ImageBridge.isLoaded) {
             message = "核心库未加载：${ImageBridge.version()}"
@@ -445,16 +455,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // wa0、消息变成「se1 was cancelled」，且没有栈帧——别再记成 CRASH 吓人。
                 // Compressor 内部对 CancellationException 是原样上抛的，到这里仍未写字。
                 if (t is kotlinx.coroutines.CancellationException) {
-                    AppLog.i("CANCEL", "批次取消（中止或页面退出）· 已完成 $finished 张 · 剩余 ${items.size - finished} 张待处理")
+                    AppLog.i("CANCEL", "批次协程已取消 · 已完成 $finished 张")
                 } else {
                     AppLog.e("CRASH", "批次异常：${t.javaClass.name}: ${t.message}")
                     t.stackTrace?.take(8)?.forEach { AppLog.e("CRASH", "  at $it") }
+                    message = "批次异常中断：${t.message ?: t.javaClass.simpleName}"
                 }
                 throw t
             } finally {
+                val aborted = stopping
                 running = false
                 parallelActive = false
+                stopping = false
                 KeepAliveService.stop(ctx)
+                // 中止时在途任务可能已把自己标成「处理中」，退回待处理，别留一个不会结束的行
+                resetRunningToPending()
+                if (aborted) {
+                    val r = snapshotResult(cancelled = true)
+                    lastResult = r
+                    AppLog.i("CANCEL", "批次已中止 · 收尾完成：完成 ${r.done} 跳过 ${r.skipped} 失败 ${r.failed}")
+                } else if (lastResult == null) {
+                    // 非取消的意外中断：也给一张结果卡，别让用户对着半截列表发愣
+                    lastResult = snapshotResult(cancelled = false)
+                }
                 scheduleSave()
             }
         }
@@ -465,37 +488,67 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (running && !parallelActive) ImageBridge.requestSkip()
     }
 
-    /** 中止：正在跑的那张会跑完，剩下的保持待处理 */
+    /**
+     * 中止：先发协作式中止信号，再取消协程。
+     *
+     * 只 `cancel()` 协程是停不下来的——读文件、解码、编码、写文件全是阻塞调用，
+     * 取消只能打断挂起点。所以先让 Compressor 置中止标志，在途的那几张会在
+     * 下一个检查点收手（不写文件、不回写列表）；协程取消负责打断还在排队的。
+     *
+     * `stopping` 期间保持 running=true（UI 显示「中止中」），直到 job 真正结束才复位：
+     * 否则用户能立刻再点开始，而旧批次的 native 线程还没退，两批会同时写同一个列表。
+     */
     fun cancel() {
-        AppLog.i("CANCEL", "用户点了中止 · 已完成 $finished 张")
+        if (!running || stopping) return
+        AppLog.i("CANCEL", "用户点了中止 · 已完成 $finished 张 · 等待在途任务收手")
+        stopping = true
+        Compressor.requestAbort()
         job?.cancel()
+    }
+
+    /** 收尾：停在「处理中」的行退回待处理 */
+    private fun resetRunningToPending() {
         items.indices.forEach { i ->
             if (items[i].state == ItemState.Running) {
                 items[i] = items[i].copy(state = ItemState.Pending)
             }
         }
-        running = false
-        KeepAliveService.stop(ctx)
+    }
 
+    /** 按列表当前状态拼一张结果卡：中止与意外中断共用，数字以列表为准 */
+    private fun snapshotResult(cancelled: Boolean): Result {
         var done = 0
         var skipped = 0
         var failed = 0
         var saved = 0L
+        var srcBytes = 0L
+        var outBytes = 0L
+        var first: String? = null
         items.forEach {
             when (it.state) {
                 ItemState.Done -> {
                     done++
                     saved += (it.srcSize - it.outSize).coerceAtLeast(0)
+                    srcBytes += it.srcSize
+                    outBytes += it.outSize
+                    first = first ?: it.outPath
                 }
                 ItemState.Skipped -> skipped++
                 ItemState.Failed -> failed++
                 else -> Unit
             }
         }
-        if (done + skipped + failed > 0) {
-            lastResult = Result(done, skipped, failed, saved, "", cancelled = true)
-        }
-        scheduleSave()
+        return Result(
+            done = done,
+            skipped = skipped,
+            failed = failed,
+            savedBytes = saved,
+            outDir = "",
+            cancelled = cancelled,
+            firstOutput = first,
+            srcBytes = srcBytes,
+            outBytes = outBytes
+        )
     }
 
     // ------------------------------------------------------------ 元数据

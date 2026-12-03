@@ -795,6 +795,7 @@ private fun Header(
     val result = vm.lastResult
     var sortExpanded by remember { mutableStateOf(false) }
     val status = when {
+        vm.stopping -> "中止中… ${vm.finished}/${vm.items.size}"
         vm.running -> "处理中 ${vm.finished}/${vm.items.size}"
         result != null -> result.line()
         else -> null
@@ -1932,12 +1933,13 @@ private fun ActionBar(
                     if (vm.running) {
                         OutlinedButton(
                             onClick = vm::cancel,
+                            enabled = !vm.stopping,
                             modifier = Modifier.weight(1f).height(40.dp)
-                        ) { Text("中止") }
+                        ) { Text(if (vm.stopping) "中止中…" else "中止") }
                         // 一张两亿像素的图能卡半分钟，整体中止太浪费已完成的部分，
                         // 单独跳过当前这张更实用。但并行时核心库的跳过是进程级单一标志，
                         // 无法只作用于某一张（会误伤同时在跑的其它图），故并发时隐藏。
-                        if (!vm.parallelActive) {
+                        if (!vm.parallelActive && !vm.stopping) {
                             OutlinedButton(
                                 onClick = vm::skipCurrent,
                                 modifier = Modifier.weight(1f).height(40.dp)
