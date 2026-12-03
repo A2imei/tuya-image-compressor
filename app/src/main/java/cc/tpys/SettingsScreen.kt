@@ -3,6 +3,8 @@ package cc.tpys
 import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -124,7 +126,24 @@ fun SettingsScreen(
     // 「关于」区两个点击弹窗：应用版本明细 / 核心库全部依赖版本与构建日期
     var showAbout by remember { mutableStateOf(false) }
     var showLibs by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf("") }
+    var logToast by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    // 导出日志：用系统「保存到文件」，不需要任何存储权限，用户自己选位置
+    val logExport = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(AppLog.read().toByteArray(Charsets.UTF_8))
+                } ?: error("无法打开目标文件")
+            }.isSuccess
+            logToast = if (ok) "日志已导出" else "导出失败，请重试"
+        }
+    }
 
     val chipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -729,6 +748,23 @@ fun SettingsScreen(
             modifier = Modifier.padding(top = 4.dp)
         )
 
+        Divider()
+
+        InfoLine(
+            "运行日志",
+            "查看或导出排查日志 · 点击打开",
+            onClick = {
+                logText = AppLog.read()
+                showLog = true
+            }
+        )
+        Text(
+            "仅记录本机操作与结果，不含图片内容；日志保存在 App 私有目录，卸载即删除",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+
         Spacer(Modifier.height(32.dp))
         }
     }
@@ -877,6 +913,63 @@ fun SettingsScreen(
                 TextButton(onClick = { showAbout = false; showLibs = false }) { Text("关闭") }
             }
         )
+    }
+
+    // 运行日志：查看 / 清空 / 导出（导出走系统「保存到文件」）
+    if (showLog) {
+        AlertDialog(
+            onDismissRequest = { showLog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            title = { Text("运行日志") },
+            text = {
+                Column {
+                    Text(
+                        "记录导入、压缩结果与崩溃现场；排查问题时可整份导出。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .padding(top = 8.dp)
+                            .verticalScroll(rememberScrollState())
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = logText.ifBlank { "（暂无日志）" },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        AppLog.clear()
+                        logText = AppLog.read()
+                        logToast = "日志已清空"
+                    }) { Text("清空") }
+                    TextButton(onClick = {
+                        logExport.launch(AppLog.exportName())
+                    }) { Text("导出") }
+                    TextButton(onClick = { showLog = false }) { Text("关闭") }
+                }
+            }
+        )
+    }
+
+    logToast?.let { msg ->
+        LaunchedEffect(msg) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            logToast = null
+        }
     }
 }
 

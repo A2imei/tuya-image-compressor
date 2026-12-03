@@ -128,6 +128,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val exist = items.map { it.key }.toSet()
             val fresh = added.filter { it.key !in exist }
             items.addAll(fresh)
+            AppLog.i(
+                "ADD", "相册导入：选中 ${uris.size} · 入列 ${fresh.size} · " +
+                    "重复 ${added.size - fresh.size} · 挡下 动图$blockedAnimated/HDR$blockedHdr"
+            )
             if (fresh.isNotEmpty()) message = intakeMessage(fresh.size)
             recomputeSuggestion()
             scheduleSave()
@@ -178,6 +182,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val exist = items.map { it.key }.toSet()
             val fresh = added.filter { it.key !in exist }
             items.addAll(fresh)
+            AppLog.i(
+                "ADD", "文件夹导入：选中 ${files.size} · 入列 ${fresh.size} · " +
+                    "重复 ${added.size - fresh.size} · 挡下 动图$blockedAnimated/HDR$blockedHdr"
+            )
             if (fresh.isNotEmpty()) message = intakeMessage(fresh.size)
             recomputeSuggestion()
             scheduleSave()
@@ -278,6 +286,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Pair(DeleteReport(n, freed, failed), gone)
             }
             val report = done.first
+            AppLog.i(
+                "DEL", "删原文件：成功 ${report.deleted} · 失败 ${report.failed} · " +
+                    "释放 ${report.freed}B"
+            )
             if (done.second.isNotEmpty()) {
                 items.removeAll { it.key in done.second }
                 finished = items.count { it.state != ItemState.Pending && it.state != ItemState.Running }
@@ -345,6 +357,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 图压模式依赖 Rust so；系统模式全走 Android 原生 API，无需核心库
         if (p.engine == 0 && !ImageBridge.isLoaded) {
             message = "核心库未加载：${ImageBridge.version()}"
+            AppLog.e("RUN", "启动失败：核心库未加载 ${ImageBridge.version()}")
             return
         }
 
@@ -367,6 +380,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 这里只读一次快照——跑到一半去改设置不影响在途批次，避免语义中途变化。
         val allowParallel = prefs.parallel
         parallelActive = Compressor.willRunParallel(ctx, targets.map { it.second }, allowParallel)
+        AppLog.i(
+            "RUN",
+            "批次开始：${targets.size} 张 · 引擎=${if (p.engine == 0) "图压" else "系统"} · " +
+                "格式=${p.formatLabel} · 质量=${p.quality} · 尺寸=${p.maxW}x${p.maxH} · " +
+                "上限=${p.targetKB}KB · 并行=$parallelActive · 输出=$outDir · 分批=$batchDir · 仅失败=$onlyFailed"
+        )
         lastResult = null
         if (onlyFailed) {
             targets.forEach { (i, it) -> items[i] = it }
@@ -391,15 +410,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     allowParallel = allowParallel
                 ) { index, updated ->
                     if (index in items.indices) items[index] = updated
+                    if (updated.state == ItemState.Running) {
+                        AppLog.i("BEGIN", "${updated.name} · 开始处理")
+                    }
                     if (updated.state != ItemState.Pending && updated.state != ItemState.Running) {
                         finished = finished + 1
+                        // 每张的结果都落盘：native 崩溃时最后一条「开始」即嫌疑对象
+                        when (updated.state) {
+                            ItemState.Done -> AppLog.i(
+                                "OK", "${updated.name} · ${updated.width}x${updated.height} · " +
+                                    "${updated.srcSize}B→${updated.outSize}B (${updated.ratio}%)"
+                            )
+                            ItemState.Skipped -> AppLog.i(
+                                "SKIP", "${updated.name} · ${updated.note ?: "无说明"}"
+                            )
+                            ItemState.Failed -> AppLog.w(
+                                "FAIL", "${updated.name} · ${updated.note ?: "无说明"}"
+                            )
+                            else -> Unit
+                        }
                     }
                     scheduleSave()
                 }
                 lastResult = result
+                AppLog.i(
+                    "RUN", "批次结束：完成=${result.done} 跳过=${result.skipped} 失败=${result.failed} · " +
+                        "省=${result.savedBytes}B 耗时=${result.elapsedMs}ms · 输出=${result.outDir}"
+                )
                 // 用户多半已经切走，结果得能追回来；总开关关掉就不发
                 if (prefs.notifyDone) Notifier.done(ctx, result)
                 recomputeSuggestion()
+            } catch (t: Throwable) {
+                AppLog.e("CRASH", "批次异常：${t.javaClass.name}: ${t.message}")
+                t.stackTrace?.take(8)?.forEach { AppLog.e("CRASH", "  at $it") }
+                throw t
             } finally {
                 running = false
                 parallelActive = false

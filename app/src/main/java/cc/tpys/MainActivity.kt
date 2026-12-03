@@ -44,6 +44,9 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 日志最先装：后续初始化若崩溃也能留下现场
+        AppLog.install(this)
+        AppLog.i("APP", "MainActivity onCreate")
         enableEdgeToEdge()
         setContent { TuyaApp() }
     }
