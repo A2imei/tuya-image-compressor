@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标底色：纯白，前景蓝色描边在桌面任何壁纸上都清晰 -->
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- 图标主色：Google Blue 500 -->
+    <color name="ic_launcher_foreground">#4285F4</color>
+</resources>
