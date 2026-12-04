@@ -52,6 +52,23 @@ export TUYA_KEY_PASSWORD=...
 
 未提供这些变量时，`assembleRelease` 仍可构建，但产物未签名。
 
+### GitHub Releases
+
+`.github/workflows/release.yml` 会在推送 `v*` tag 时构建签名 APK，并上传到 Releases。需要在仓库 `Settings → Secrets and variables → Actions` 配置：
+
+- `TUYA_KEYSTORE_BASE64`：`tuya.jks` 的 Base64 字符串（不要带换行）
+- `TUYA_STORE_PASSWORD`
+- `TUYA_KEY_ALIAS`
+- `TUYA_KEY_PASSWORD`
+
+PowerShell 生成 Base64：
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\ak\keys\tuya.jks")) | Set-Clipboard
+```
+
+签名建议：如果希望已安装的旧版能直接覆盖升级，必须继续使用同一把 release key；换新 key 会导致旧版无法覆盖安装，只能卸载重装。若不需要升级兼容，建议为公开 release 单独生成一把专用 key，并离线备份。
+
 ## 项目结构
 
 ```text
