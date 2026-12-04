@@ -68,9 +68,14 @@ jobs:
       - name: Decode release keystore
         env:
           TUYA_KEYSTORE_BASE64: ${{ secrets.TUYA_KEYSTORE_BASE64 }}
+          TUYA_STORE_PASSWORD: ${{ secrets.TUYA_STORE_PASSWORD }}
         run: |
           if [ -z "$TUYA_KEYSTORE_BASE64" ]; then
             echo "::error::Repository secret TUYA_KEYSTORE_BASE64 is missing"
+            exit 1
+          fi
+          if [ -z "$TUYA_STORE_PASSWORD" ]; then
+            echo "::error::Repository secret TUYA_STORE_PASSWORD is missing"
             exit 1
           fi
           echo "$TUYA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/tuya.jks"
