@@ -254,6 +254,8 @@ object Compressor {
         retry: Boolean = false,
         /** 设置里的「并行加速」开关；关掉后总许可为 1，整批退化为串行 */
         allowParallel: Boolean = true,
+        /** 智能规则：逐张判断，只应用第一条命中的；空列表 = 关 */
+        rules: List<Rule> = emptyList(),
         onItem: (index: Int, Item) -> Unit
     ): Result = withContext(Dispatchers.IO) {
         // 新批次复位中止标志：上一批的请求不能漏到这一批
@@ -315,7 +317,7 @@ object Compressor {
                                     onItem(index, item.copy(state = ItemState.Running, note = null))
                                 }
                                 // null = 途中被中止：这张不算结果，也不回写列表
-                                val stat = processOne(context, item, p, out, writeDir, usedNames, mutex)
+                                val stat = processOne(context, item, p, out, writeDir, usedNames, mutex, rules)
                                     ?: return@withPermit
                                 // 单张结果汇总到共享计数，并把最终状态写回列表
                                 mutex.withLock {
@@ -383,7 +385,8 @@ object Compressor {
         out: OutOptions,
         writeDir: File,
         usedNames: MutableSet<String>,
-        mutex: Mutex
+        mutex: Mutex,
+        rules: List<Rule> = emptyList()
     ): Item? {
         // 上一张的「跳过」请求不能漏到这一张。并行时 UI 已隐藏「跳过本张」，
         // SKIP 保持 false，这里清一遍只是维持串行路径的既有语义，无害。
@@ -408,10 +411,19 @@ object Compressor {
 
         val isHeif = HeifReader.matches(src)
 
+        // 智能规则：命中第一条就把整张图的参数换掉；没命中用全局参数。
+        // 放在「小图保护」之前，规则把格式改成 WebP 时这一档同样生效。
+        // 命中的规则名写进日志，便于事后核对"这张为什么是这个结果"。
+        val (pEff, hitRule) = RuleEngine.apply(p, rules, item)
+        if (hitRule != null) {
+            AppLog.d("RULE", "${item.name} 命中「${hitRule.name.ifBlank { hitRule.id }}」→ ${hitRule.summary()}")
+        }
+        // 之后整条链路都用 pEff，避免"规则改了格式、下面还按旧格式判断"的半生效
+
         // 转 WebP 时的「小图保护」：原 JPG/PNG 本就被高度压缩，再转 WebP
         // 只会二次损失、体积也没优势。开关打开时跳过编码，把原图字节原样
         // 复制到输出目录（保留原扩展名、走同一套命名/去重/覆盖规则）。
-        if (p.skipSmallWebp && p.format == 3 && !isHeif &&
+        if (pEff.skipSmallWebp && pEff.format == 3 && !isHeif &&
             (item.format == "JPG" || item.format == "PNG") &&
             src.size < SMALL_WEBP_BYTES
         ) {
@@ -447,14 +459,14 @@ object Compressor {
 
         // HEIC / AVIF 必须先在系统侧解码（核心库没有这两种解码器），
         // 解出的像素再交回核心编码，缩放 / 质量搜索 / ICC 回填仍然复用同一条链路。
-        val rp = p.resolve(item.width, item.height)
+        val rp = pEff.resolve(item.width, item.height)
 
         // 解码 / 编码前再确认一次：这两步是整条链路最耗时的部分
         if (abortRequested) return null
 
         // 引擎分流：0=图压(Rust 核心) / 1=系统(Android 原生 ImageDecoder+Bitmap.compress)
-        val outcome: ImageBridge.Outcome = if (p.engine == 1) {
-            when (val r = SystemCodec.compress(src, item.width, item.height, p, item.format)) {
+        val outcome: ImageBridge.Outcome = if (pEff.engine == 1) {
+            when (val r = SystemCodec.compress(src, item.width, item.height, pEff, item.format)) {
                 is SystemCodec.Outcome.Ok -> ImageBridge.Outcome.Ok(r.bytes, r.ext)
                 is SystemCodec.Outcome.Fail -> ImageBridge.Outcome.Fail(r.reason)
             }
@@ -490,7 +502,7 @@ object Compressor {
             is ImageBridge.Outcome.Ok -> {
                 // 压完反而更大（小图、已高度压缩的图）就别写了，原文件本来就更优。
                 // 但用户显式指定输出格式时是有意转换，变大也照写；HEIC/AVIF 同理。
-                if (p.format == 0 && !isHeif && outcome.bytes.size >= src.size) {
+                if (pEff.format == 0 && !isHeif && outcome.bytes.size >= src.size) {
                     return item.copy(
                         state = ItemState.Skipped,
                         outSize = src.size.toLong(),

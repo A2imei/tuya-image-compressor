@@ -417,7 +417,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     batchDir = batchDir,
                     // 重试是新起一批，目录名要带 _retry 才能和原批次分开
                     retry = onlyFailed,
-                    allowParallel = allowParallel
+                    allowParallel = allowParallel,
+                    // 规则在开工时读一次：批次中途改设置不会让同一批前后口径不一致
+                    rules = prefs.rules
                 ) { index, updated ->
                     if (index in items.indices) items[index] = updated
                     if (updated.state == ItemState.Running) {

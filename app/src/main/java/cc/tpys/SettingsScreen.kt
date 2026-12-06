@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -100,6 +101,8 @@ fun SettingsScreen(
     var skipHdr by remember { mutableStateOf(prefs.skipHdr) }
     var suffixMode by remember { mutableStateOf(prefs.suffixMode) }
     var nameTemplate by remember { mutableStateOf(prefs.outNameTemplate) }
+    var rules by remember { mutableStateOf(prefs.rules) }
+    var editingRule by remember { mutableStateOf<Rule?>(null) }
     var overwrite by remember { mutableStateOf(prefs.overwrite) }
     var showThumb by remember { mutableStateOf(prefs.showThumb) }
     var tapPreview by remember { mutableStateOf(prefs.tapPreview) }
@@ -696,6 +699,54 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(10.dp))
 
+        SectionTitle("智能规则")
+        Text(
+            "按格式 / 体积 / 像素逐张换参数；从上到下匹配，只生效第一条",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        if (rules.isEmpty()) {
+            Text(
+                "还没有规则；不建规则时行为和现在完全一致",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+        rules.forEachIndexed { idx, r ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        r.name.ifBlank { "规则 ${idx + 1}" },
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        r.summary(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { editingRule = r }) { Text("编辑") }
+                Switch(
+                    checked = r.enabled,
+                    onCheckedChange = { on ->
+                        rules = rules.map { if (it.id == r.id) it.copy(enabled = on) else it }
+                        prefs.rules = rules
+                    },
+                    modifier = Modifier.scale(0.8f)
+                )
+            }
+        }
+        TextButton(onClick = { editingRule = Rule(name = "新规则") }, contentPadding = PaddingValues(0.dp)) {
+            Text("＋ 新建规则")
+        }
+
+        Spacer(Modifier.height(10.dp))
+
         SectionTitle("拍摄信息")
         SwitchRow(
             title = "保留 EXIF",
@@ -1001,12 +1052,189 @@ fun SettingsScreen(
         )
     }
 
+    editingRule?.let { editing ->
+        RuleEditorDialog(
+            initial = editing,
+            canDelete = rules.any { it.id == editing.id },
+            onDismiss = { editingRule = null },
+            onSave = { saved ->
+                val exist = rules.any { it.id == saved.id }
+                rules = if (exist) rules.map { if (it.id == saved.id) saved else it } else rules + saved
+                prefs.rules = rules
+                editingRule = null
+            },
+            onDelete = {
+                rules = rules.filterNot { it.id == editing.id }
+                prefs.rules = rules
+                editingRule = null
+            }
+        )
+    }
+
     logToast?.let { msg ->
         LaunchedEffect(msg) {
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             logToast = null
         }
     }
+}
+
+@Composable
+private fun RuleEditorDialog(
+    initial: Rule,
+    canDelete: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Rule) -> Unit,
+    onDelete: () -> Unit
+) {
+    var name by remember { mutableStateOf(initial.name) }
+    // 适用格式：不分格式就空着，表示全部
+    var fmts by remember { mutableStateOf(initial.formats) }
+    var kbFrom by remember { mutableStateOf(if (initial.minKB > 0) initial.minKB.toString() else "") }
+    var kbTo by remember { mutableStateOf(if (initial.maxKB > 0) initial.maxKB.toString() else "") }
+    var mpFrom by remember { mutableStateOf(if (initial.minMP > 0) initial.minMP.toString() else "") }
+    var mpTo by remember { mutableStateOf(if (initial.maxMP > 0) initial.maxMP.toString() else "") }
+    var quality by remember { mutableStateOf(initial.quality?.toString() ?: "") }
+    var fmtChoice by remember { mutableStateOf(initial.format) }
+    var targetKB by remember { mutableStateOf(initial.targetKB?.toString() ?: "") }
+
+    val fmtNames = listOf("JPG", "PNG", "WEBP", "HEIF")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (canDelete) "编辑规则" else "新建规则") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(24) },
+                    label = { Text("规则名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    "适用格式（不选 = 全部）",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    fmtNames.forEach { v ->
+                        FilterChip(
+                            selected = fmts.contains(v),
+                            onClick = { fmts = if (fmts.contains(v)) fmts - v else fmts + v },
+                            label = { Text(v, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Text(
+                    "原图体积（KB，留空 = 不限）",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = kbFrom,
+                        onValueChange = { kbFrom = it.filter(Char::isDigit).take(7) },
+                        label = { Text("≥") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = kbTo,
+                        onValueChange = { kbTo = it.filter(Char::isDigit).take(7) },
+                        label = { Text("≤") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text(
+                    "原图像素（MP，留空 = 不限）",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = mpFrom,
+                        onValueChange = { mpFrom = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                        label = { Text("≥") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mpTo,
+                        onValueChange = { mpTo = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                        label = { Text("≤") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text(
+                    "命中后改这些（留空 = 沿用当前设置）",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = quality,
+                        onValueChange = { quality = it.filter(Char::isDigit).take(3) },
+                        label = { Text("质量 1-100") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = targetKB,
+                        onValueChange = { targetKB = it.filter(Char::isDigit).take(7) },
+                        label = { Text("压到 KB") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    listOf<Pair<Int?, String>>(
+                        null to "不改", 0 to "跟随", 1 to "JPG", 2 to "PNG", 3 to "WEBP"
+                    ).forEach { (v, label) ->
+                        FilterChip(
+                            selected = fmtChoice == v,
+                            onClick = { fmtChoice = v },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (canDelete) {
+                    TextButton(onClick = onDelete) {
+                        Text("删除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = {
+                    onSave(
+                        initial.copy(
+                            name = name.trim(),
+                            formats = fmts,
+                            minKB = kbFrom.toIntOrNull() ?: 0,
+                            maxKB = kbTo.toIntOrNull() ?: 0,
+                            minMP = mpFrom.toDoubleOrNull() ?: 0.0,
+                            maxMP = mpTo.toDoubleOrNull() ?: 0.0,
+                            quality = quality.toIntOrNull()?.coerceIn(1, 100),
+                            format = fmtChoice,
+                            targetKB = targetKB.toIntOrNull()?.takeIf { it > 0 }
+                        )
+                    )
+                }) { Text("保存") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @Composable

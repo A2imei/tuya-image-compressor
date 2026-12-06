@@ -270,6 +270,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_OUT_TEMPLATE, "") ?: ""
         set(v) = sp.edit().putString(KEY_OUT_TEMPLATE, v).apply()
 
+    /** 智能规则（JSON 数组）。空列表 = 关闭，行为与无规则一致 */
+    var rules: List<Rule>
+        get() = RuleStore.decode(sp.getString(KEY_RULES, null))
+        set(v) = sp.edit().putString(KEY_RULES, RuleStore.encode(v)).apply()
+
     /** 覆盖输出目录里的同名文件；关掉则自动加 (1)(2) */
     var overwrite: Boolean
         get() = sp.getBoolean(KEY_OVERWRITE, true)
@@ -498,6 +503,7 @@ class Prefs(context: Context) {
         const val KEY_MAX_EDGE = "max_edge"
         const val KEY_TARGET_KB = "target_kb"
         const val KEY_OUT_TEMPLATE = "out_name_template"
+        const val KEY_RULES = "smart_rules"
         const val KEY_FORMAT = "format"
         const val KEY_OUT_DIR = "out_dir"
         const val KEY_INPUT_DIR = "input_dir"
