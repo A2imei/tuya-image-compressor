@@ -24,6 +24,8 @@ data class TuyaPalette(
     val darkContainer: Color,
     val lightSecondary: Color,
     val darkSecondary: Color,
+    /** 中性色板：不往底色里掺主色，只走灰阶；用于「极简黑白」 */
+    val mono: Boolean = false,
 )
 
 /** 卡片预览条中间那块：代表深色模式的背景 */
@@ -61,6 +63,13 @@ val TuyaPalettes = listOf(
         Color(0xFF4A5A6A), Color(0xFFDCE3EA), Color(0xFFBCC9D6), Color(0xFF2E3A46),
         Color(0xFF5A6673), Color(0xFFC2CBD4),
     ),
+    // 极简黑白：不染色，靠灰阶和字重分层；红色只留给「删除」这类破坏性操作
+    TuyaPalette(
+        "mono", "极简黑白", null,
+        Color(0xFF111111), Color(0xFFEDEDED), Color(0xFFEDEDED), Color(0xFF1A1A1A),
+        Color(0xFF6B6B6B), Color(0xFFB8B8B8),
+        mono = true,
+    ),
 )
 
 fun paletteById(id: String?): TuyaPalette =
@@ -82,6 +91,85 @@ private val OnDark = Color(0xFFE4E8EC)
 private val OnDarkVariant = Color(0xFFB4BFC9)
 
 fun schemeFor(p: TuyaPalette, dark: Boolean): ColorScheme {
+    // 极简黑白自己一套灰阶：不掺主色，卡片靠 1 级灰差和描边区分
+    if (p.mono) {
+        return if (dark) darkColorScheme(
+            primary = Color(0xFFEDEDED),
+            onPrimary = Color(0xFF111111),
+            primaryContainer = Color(0xFF262626),
+            onPrimaryContainer = Color(0xFFEDEDED),
+            inversePrimary = Color(0xFF111111),
+            secondary = Color(0xFFB8B8B8),
+            onSecondary = Color(0xFF111111),
+            secondaryContainer = Color(0xFF232323),
+            onSecondaryContainer = Color(0xFFD6D6D6),
+            tertiary = Color(0xFFCFCFCF),
+            onTertiary = Color(0xFF111111),
+            tertiaryContainer = Color(0xFF1F1F1F),
+            onTertiaryContainer = Color(0xFFD6D6D6),
+            background = Color(0xFF0D0D0D),
+            onBackground = Color(0xFFE8E8E8),
+            surface = Color(0xFF141414),
+            onSurface = Color(0xFFE8E8E8),
+            surfaceVariant = Color(0xFF1E1E1E),
+            onSurfaceVariant = Color(0xFFA8A8A8),
+            surfaceTint = Color(0xFFEDEDED),
+            inverseSurface = Color(0xFFE8E8E8),
+            inverseOnSurface = Color(0xFF1A1A1A),
+            error = Color(0xFFFF7A70),
+            onError = Color(0xFF3A0905),
+            errorContainer = Color(0xFF5C1510),
+            onErrorContainer = Color(0xFFFFDAD6),
+            outline = Color(0xFF4A4A4A),
+            outlineVariant = Color(0xFF2C2C2C),
+            scrim = Color.Black,
+            surfaceDim = Color(0xFF0D0D0D),
+            surfaceBright = Color(0xFF242424),
+            surfaceContainerLowest = Color(0xFF0D0D0D),
+            surfaceContainerLow = Color(0xFF151515),
+            surfaceContainer = Color(0xFF191919),
+            surfaceContainerHigh = Color(0xFF1F1F1F),
+            surfaceContainerHighest = Color(0xFF262626),
+        ) else lightColorScheme(
+            primary = Color(0xFF111111),
+            onPrimary = Color.White,
+            primaryContainer = Color(0xFFEDEDED),
+            onPrimaryContainer = Color(0xFF111111),
+            inversePrimary = Color(0xFFEDEDED),
+            secondary = Color(0xFF5C5C5C),
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFFEFEFEF),
+            onSecondaryContainer = Color(0xFF2A2A2A),
+            tertiary = Color(0xFF6B6B6B),
+            onTertiary = Color.White,
+            tertiaryContainer = Color(0xFFF0F0F0),
+            onTertiaryContainer = Color(0xFF2A2A2A),
+            background = Color(0xFFFAFAFA),
+            onBackground = Color(0xFF111111),
+            surface = Color.White,
+            onSurface = Color(0xFF111111),
+            surfaceVariant = Color(0xFFF2F2F2),
+            onSurfaceVariant = Color(0xFF5C5C5C),
+            surfaceTint = Color(0xFF111111),
+            inverseSurface = Color(0xFF2A2A2A),
+            inverseOnSurface = Color(0xFFF4F4F4),
+            // 破坏性操作唯一保留的颜色，避免全灰看不出来
+            error = Color(0xFFC62828),
+            onError = Color.White,
+            errorContainer = Color(0xFFFDECEA),
+            onErrorContainer = Color(0xFF5A1410),
+            outline = Color(0xFF8C8C8C),
+            outlineVariant = Color(0xFFE6E6E6),
+            scrim = Color.Black,
+            surfaceDim = Color(0xFFEFEFEF),
+            surfaceBright = Color.White,
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = Color(0xFFF7F7F7),
+            surfaceContainer = Color(0xFFF3F3F3),
+            surfaceContainerHigh = Color(0xFFEEEEEE),
+            surfaceContainerHighest = Color(0xFFE9E9E9),
+        )
+    }
     if (dark) {
         return darkColorScheme(
             primary = p.darkPrimary,
