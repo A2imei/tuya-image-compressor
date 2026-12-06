@@ -97,6 +97,7 @@ object HeifReader {
         // ICC 先取：取不到就必须让系统做色彩转换，否则 P3 数值会被当 sRGB 显示
         val icc = findIcc(bytes)
         val exif = exifTiff(bytes)
+        if (exif == null && p.keepExif) AppLog.d("HEIF", "未取到 EXIF（${bytes.size} B）")
         val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
 
         var srcW = 0
@@ -277,21 +278,38 @@ object HeifReader {
      */
     fun exifTiff(bytes: ByteArray): ByteArray? {
         val marker = "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII)
-        var at = -1
-        var i = 0
-        // EXIF 一定在 meta 区（文件前部），不必全文件扫
-        val limit = minOf(bytes.size - marker.size, 2 * 1024 * 1024)
-        while (i <= limit) {
-            if (matchesAt(bytes, i, marker)) {
-                at = i + marker.size
-                break
+        // 「Exif」这个词在容器里出现两次：meta 的 iinf 里是 item_type 字符串（后面是 box 数据），
+        // 真正的 EXIF 数据块在 mdat 里（meta 之后或文件尾部）。所以命中后必须验 TIFF 头再收，
+        // 不是就继续往后找 —— 第一版只认第一次命中，结果每次都拿到 item_type 那一段，
+        // 校验不过直接返回 null，等于「EXIF 一条都取不到」。
+        val head = arrayOf(0, minOf(bytes.size, 2 * 1024 * 1024))
+        val tail = arrayOf(maxOf(0, bytes.size - 2 * 1024 * 1024), bytes.size)
+        for ((from, to) in listOf(head, tail)) {
+            val limit = minOf(to, bytes.size) - marker.size
+            var i = maxOf(0, from)
+            while (i <= limit) {
+                if (matchesAt(bytes, i, marker)) {
+                    val at = i + marker.size
+                    if (isTiffHead(bytes, at)) {
+                        val len = tiffExtent(bytes, at)
+                        if (len != null && len > 8 && len <= (1 shl 20)) {
+                            return bytes.copyOfRange(at, at + len)
+                        }
+                    }
+                }
+                i++
             }
-            i++
         }
-        if (at < 0 || at + 8 > bytes.size) return null
-        val len = tiffExtent(bytes, at) ?: return null
-        if (len <= 8 || len > (1 shl 20)) return null
-        return bytes.copyOfRange(at, at + len)
+        return null
+    }
+
+    /** "II*\0" 或 "MM\0*"：只有这种开头才是可解析的 TIFF。 */
+    private fun isTiffHead(d: ByteArray, at: Int): Boolean {
+        if (at + 8 > d.size) return false
+        val le = d[at] == 'I'.code.toByte() && d[at + 1] == 'I'.code.toByte()
+        val be = d[at] == 'M'.code.toByte() && d[at + 1] == 'M'.code.toByte()
+        if (!le && !be) return false
+        return (if (le) u16le(d, at + 2) else u16be(d, at + 2)) == 42
     }
 
     private fun matchesAt(d: ByteArray, at: Int, pat: ByteArray): Boolean {

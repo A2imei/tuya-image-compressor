@@ -540,8 +540,12 @@ object Compressor {
                     outSize = f.length(),
                     outPath = f.absolutePath,
                     note = if (isHeif) {
-                        // HEIC/AVIF 走像素路径，原容器的编辑记录本来就没法搬
-                        "HEIC/AVIF 已转成主像素，原容器的编辑记录不会保留"
+                        when {
+                            outcome.note != null -> outcome.note
+                            outcome.ext.equals("jpg", true) && pEff.keepExif ->
+                                "EXIF 已随图写回；相册的可逆编辑记录不保留"
+                            else -> "HEIC/AVIF 已转成主像素，EXIF 与编辑记录都没有保留"
+                        }
                     } else {
                         // 手机相册（小米等）的「覆盖原图可回退」把编辑记录放在私有段/尾部，
                         // 重新编码后不保留：图能正常用，但相册里的「反悔」到此为止。

@@ -35,7 +35,8 @@ object ImageBridge {
     val isLoaded: Boolean get() = loaded
 
     sealed interface Outcome {
-        data class Ok(val bytes: ByteArray, val ext: String) : Outcome
+        /** [note] 出图成功但有代价时的补充说明（例如 EXIF 太大没能写入） */
+        data class Ok(val bytes: ByteArray, val ext: String, val note: String? = null) : Outcome
         data class Fail(val reason: String) : Outcome
         /** 用户点了「跳过本张」，不是错误 */
         object Skip : Outcome
@@ -192,12 +193,23 @@ object ImageBridge {
                 val ext = nativeLastExt().ifBlank { "jpg" }
                 // HEIC/AVIF 的 EXIF 只能在 Kotlin 侧补：核心拿到的是像素，没有原始字节。
                 // 装不下或结构不对时原样输出，不因为「想保 EXIF」把图弄坏。
-                val withExif = if (p.keepExif && ext.equals("jpg", true) && d.exif != null) {
-                    runCatching { JpegExif.splice(arr, d.exif) }.getOrNull() ?: arr
+                val pair = if (p.keepExif && ext.equals("jpg", true) && d.exif != null) {
+                    val spliced = runCatching { JpegExif.splice(arr, d.exif) }.getOrNull()
+                    if (spliced != null) {
+                        spliced to "EXIF 已随图写回"
+                    } else {
+                        // APP1 段上限 64KB，超过就塞不下；说清楚比静默丢掉好
+                        arr to "EXIF 过大（${d.exif.size / 1024}KB，上限 64KB），本次未写入"
+                    }
                 } else {
-                    arr
+                    val why: String? = when {
+                        !p.keepExif -> null
+                        !ext.equals("jpg", true) -> "输出 ${ext.uppercase()} 不带 EXIF"
+                        else -> "原图没有 EXIF"
+                    }
+                    arr to why
                 }
-                Outcome.Ok(withExif, ext)
+                Outcome.Ok(pair.first, ext, pair.second)
             }
         }.getOrElse { Outcome.Fail(it.message ?: "调用核心库失败") }
     }
