@@ -52,6 +52,24 @@ export TUYA_KEY_PASSWORD=...
 
 未提供这些变量时，`assembleRelease` 仍可构建，但产物未签名。
 
+### 签名一致性（覆盖安装的前提）
+
+仓库公开，但**所有构建机必须使用同一份 `tuya.jks`**（alias `imagecompressor`），
+否则新包无法覆盖已装版本。证书指纹是公开信息，可用来快速核对：
+
+- SHA-256：`8b1043d33c829268bc74313be053b7145f6124887003b5e699ab633bb85f9459`
+- SHA-1：`9f4c2f08e16b469abe0b96e6c4addbc2ac3ece96`
+
+新机器第一次打 release 包前，先核对自己 keystore 的指纹：
+
+```bash
+keytool -list -v -keystore tuya.jks | grep SHA-256
+apksigner verify --print-certs app-release.apk   # 产物侧复核
+```
+
+JKS 与口令一律不入仓库、不进聊天记录；三端各自在本地放置同一份 `tuya.jks`
+（或由 CI 从 `TUYA_KEYSTORE_BASE64` 解码）。
+
 ### GitHub Releases
 
 `.github/workflows/release.yml` 会在推送 `v*` tag 时构建签名 APK，并上传到 Releases。需要在仓库 `Settings → Secrets and variables → Actions` 配置：
