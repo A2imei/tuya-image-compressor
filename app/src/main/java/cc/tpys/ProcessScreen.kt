@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1701,16 +1702,20 @@ private fun ItemProgress(enabled: Boolean) {
     }
 }
 
-/** 全屏预览原图：黑底 Fit，点任意处或返回键关闭；解码限到 2048 长边，避免大图占满内存 */
+/** 全屏预览：黑底 Fit，点任意处或返回键关闭；解码限到 2048 长边，避免大图占满内存 */
 @Composable
 private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val outPath = item.outPath?.takeIf { compare && it.isNotBlank() }
 
-    var before by remember(item.key) { mutableStateOf<ImageBitmap?>(null) }
-    var after by remember(item.key, outPath) { mutableStateOf<ImageBitmap?>(null) }
+    var before by remember(item.key) { mutableStateOf<Decoded?>(null) }
+    var after by remember(item.key, outPath) { mutableStateOf<Decoded?>(null) }
     // 分割线位置：0 = 全是输出，1 = 全是原图
     var frac by remember(item.key) { mutableFloatStateOf(0.5f) }
+    // 1:1 检视：缩放瑕疵（文字边缘、天空渐变）必须放到 100% 才看得出来
+    var zoom by remember(item.key) { mutableStateOf(false) }
+    var panX by remember(item.key) { mutableFloatStateOf(0f) }
+    var panY by remember(item.key) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(item.key, outPath) {
         before = withContext(Dispatchers.IO) { decodePreview(context, item) }
@@ -1730,16 +1735,33 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                     // 底层画原图，上层把输出图裁到分割线右侧——
                     // 两张图尺寸/比例一致，所以边界严丝合缝
                     Image(
-                        bitmap = before!!,
+                        bitmap = before!!.bmp,
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = if (zoom) 2f else 1f
+                                scaleX = s
+                                scaleY = s
+                                translationX = panX
+                                translationY = panY
+                            }
                     )
                     Image(
-                        bitmap = after!!,
+                        bitmap = after!!.bmp,
                         contentDescription = "输出",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().drawWithContent {
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = if (zoom) 2f else 1f
+                                scaleX = s
+                                scaleY = s
+                                translationX = panX
+                                translationY = panY
+                            }
+                            .drawWithContent {
                             clipRect(
                                 left = size.width * frac,
                                 top = 0f,
@@ -1760,20 +1782,32 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                         )
                         drawCircle(Color.White, 7.dp.toPx(), Offset(x, size.height / 2f))
                     }
-                    // 拖动：整块区域横向滑动改分割线，单击关闭
+                    // 拖动：未放大时横向滑动改分割线；放大后单指平移看细节
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .clickable(
-                                interactionSource = dismissInteraction,
-                                indication = null,
-                                onClick = onDismiss
+                            .then(
+                                if (zoom) Modifier else Modifier.clickable(
+                                    interactionSource = dismissInteraction,
+                                    indication = null,
+                                    onClick = onDismiss
+                                )
                             )
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures { change, drag ->
-                                    change.consume()
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    frac = (frac + drag / w).coerceIn(0.02f, 0.98f)
+                            .pointerInput(zoom) {
+                                if (zoom) {
+                                    detectDragGestures { change, drag ->
+                                        change.consume()
+                                        val maxX = size.width * 0.5f
+                                        val maxY = size.height * 0.5f
+                                        panX = (panX + drag.x).coerceIn(-maxX, maxX)
+                                        panY = (panY + drag.y).coerceIn(-maxY, maxY)
+                                    }
+                                } else {
+                                    detectHorizontalDragGestures { change, drag ->
+                                        change.consume()
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        frac = (frac + drag / w).coerceIn(0.02f, 0.98f)
+                                    }
                                 }
                             }
                     )
@@ -1798,10 +1832,19 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
             } else {
                 before?.let {
                     Image(
-                        bitmap = it,
+                        bitmap = it.bmp,
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(top = 56.dp, bottom = 16.dp)
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 56.dp, bottom = 16.dp)
+                            .graphicsLayer {
+                                val s = if (zoom) 2f else 1f
+                                scaleX = s
+                                scaleY = s
+                                translationX = panX
+                                translationY = panY
+                            }
                     )
                 }
             }
@@ -1843,6 +1886,15 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                         )
                     }
                 }
+                TextButton(onClick = {
+                    zoom = !zoom
+                    if (!zoom) {
+                        panX = 0f
+                        panY = 0f
+                    }
+                }) {
+                    Text(if (zoom) "适应" else "1:1", color = Color.White)
+                }
                 TextButton(onClick = onDismiss) {
                     Text("关闭", color = Color.White)
                 }
@@ -1856,20 +1908,44 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
+
+            // 底部一条事实栏：改前改后的像素与体积，比只看画面更能判断值不值
+            before?.let { b ->
+                val a = after
+                Text(
+                    buildString {
+                        append("${b.w}×${b.h} · ${fmtSize(item.srcSize)}")
+                        if (a != null) {
+                            append("   →   ${a.w}×${a.h} · ${fmtSize(item.outSize)} (${item.ratio}%)")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 18.dp)
+                )
+            }
         }
     }
 }
 
-private fun decodePreview(context: Context, item: Item): ImageBitmap? = runCatching {
+/** 解码结果带上真实像素尺寸：预览里的「改前/改后」对比要能看到尺寸变化 */
+private class Decoded(val bmp: ImageBitmap, val w: Int, val h: Int)
+
+private fun decodePreview(context: Context, item: Item): Decoded? = runCatching {
     val source = if (item.path != null) {
         ImageDecoder.createSource(File(item.path))
     } else {
         ImageDecoder.createSource(context.contentResolver, item.uri!!)
     }
-
-    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    var ow = 0
+    var oh = 0
+    val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
+        ow = w
+        oh = h
         if (w > 0 && h > 0) {
             val scale = (2048f / maxOf(w, h)).coerceAtMost(1f)
             decoder.setTargetSize(
@@ -1879,13 +1955,18 @@ private fun decodePreview(context: Context, item: Item): ImageBitmap? = runCatch
         }
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.asImageBitmap()
+    Decoded(bmp, ow, oh)
 }.getOrNull()
 
-private fun decodePreviewFile(path: String): ImageBitmap? = runCatching {
+private fun decodePreviewFile(path: String): Decoded? = runCatching {
     val source = ImageDecoder.createSource(File(path))
-    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    var ow = 0
+    var oh = 0
+    val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
+        ow = w
+        oh = h
         if (w > 0 && h > 0) {
             val scale = (2048f / maxOf(w, h)).coerceAtMost(1f)
             decoder.setTargetSize(
@@ -1895,6 +1976,7 @@ private fun decodePreviewFile(path: String): ImageBitmap? = runCatching {
         }
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.asImageBitmap()
+    Decoded(bmp, ow, oh)
 }.getOrNull()
 
 @Composable
