@@ -538,7 +538,17 @@ object Compressor {
                 item.copy(
                     state = ItemState.Done,
                     outSize = f.length(),
-                    outPath = f.absolutePath
+                    outPath = f.absolutePath,
+                    note = if (isHeif) {
+                        // HEIC/AVIF 走像素路径，原容器的编辑记录本来就没法搬
+                        "HEIC/AVIF 已转成主像素，原容器的编辑记录不会保留"
+                    } else {
+                        // 手机相册（小米等）的「覆盖原图可回退」把编辑记录放在私有段/尾部，
+                        // 重新编码后不保留：图能正常用，但相册里的「反悔」到此为止。
+                        JpegInfo.scan(src)?.takeIf { it.hasExtras }?.let {
+                            "原图带相册私有数据，转换后编辑历史不可回退"
+                        }
+                    }
                 )
             }
         }

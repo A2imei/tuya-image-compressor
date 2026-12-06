@@ -189,7 +189,15 @@ object ImageBridge {
                 val msg = nativeLastError().ifBlank { "压缩失败" }
                 if (msg == SKIP_MESSAGE) Outcome.Skip else Outcome.Fail(msg)
             } else {
-                Outcome.Ok(arr, nativeLastExt().ifBlank { "jpg" })
+                val ext = nativeLastExt().ifBlank { "jpg" }
+                // HEIC/AVIF 的 EXIF 只能在 Kotlin 侧补：核心拿到的是像素，没有原始字节。
+                // 装不下或结构不对时原样输出，不因为「想保 EXIF」把图弄坏。
+                val withExif = if (p.keepExif && ext.equals("jpg", true) && d.exif != null) {
+                    runCatching { JpegExif.splice(arr, d.exif) }.getOrNull() ?: arr
+                } else {
+                    arr
+                }
+                Outcome.Ok(withExif, ext)
             }
         }.getOrElse { Outcome.Fail(it.message ?: "调用核心库失败") }
     }

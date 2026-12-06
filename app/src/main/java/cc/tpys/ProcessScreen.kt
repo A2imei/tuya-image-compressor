@@ -1597,8 +1597,11 @@ private fun ItemRow(
                         append(item.metaLabel)
                     }
                     when (item.state) {
-                        ItemState.Done ->
+                        ItemState.Done -> {
                             append("  →  ${fmtSize(item.outSize)}  (${item.ratio}%)")
+                            // 成功项也可能带一句说明（EXIF/编辑记录这类「能用但有代价」的信息）
+                            item.note?.let { append("  ·  $it") }
+                        }
                         ItemState.Skipped ->
                             append("  →  ${item.note ?: "已跳过"}")
                         ItemState.Failed ->
