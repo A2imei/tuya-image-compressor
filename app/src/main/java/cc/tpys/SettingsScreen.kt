@@ -72,7 +72,8 @@ import java.io.File
 private val SUFFIX_OPTIONS = listOf(
     0 to "源文件名",
     1 to "随机字符",
-    2 to "日期时间"
+    2 to "日期时间",
+    3 to "模板"
 )
 
 @Composable
@@ -98,6 +99,7 @@ fun SettingsScreen(
     var skipAnimated by remember { mutableStateOf(prefs.skipAnimated) }
     var skipHdr by remember { mutableStateOf(prefs.skipHdr) }
     var suffixMode by remember { mutableStateOf(prefs.suffixMode) }
+    var nameTemplate by remember { mutableStateOf(prefs.outNameTemplate) }
     var overwrite by remember { mutableStateOf(prefs.overwrite) }
     var showThumb by remember { mutableStateOf(prefs.showThumb) }
     var tapPreview by remember { mutableStateOf(prefs.tapPreview) }
@@ -642,6 +644,8 @@ fun SettingsScreen(
         Text(
             if (suffixMode == 0) {
                 "沿用原文件名，输出格式改变时只换扩展名"
+            } else if (suffixMode == 3) {
+                "按模板生成，未写扩展名占位符时自动补当前输出格式"
             } else {
                 "原名后追加 4 位随机字符或精确到秒的时间，同批多次输出不会互相覆盖"
             },
@@ -649,6 +653,37 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
         )
+
+        if (suffixMode == 3) {
+            OutlinedTextField(
+                value = nameTemplate,
+                onValueChange = {
+                    // 边输边存，切页/被杀也不丢；长度上限与核心侧一致（120）
+                    nameTemplate = it.take(120)
+                    prefs.outNameTemplate = nameTemplate
+                },
+                label = { Text("命名模板") },
+                placeholder = { Text("{name}_{w}x{h}") },
+                supportingText = {
+                    Text("可用占位符：{name} {w} {h} {date} {time} {ext}")
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            )
+            val preview = nameTemplate.ifBlank { "{name}" }
+                .replace("{name}", "IMG_0001")
+                .replace("{w}", "1920")
+                .replace("{h}", "1080")
+                .replace("{date}", "20261206")
+                .replace("{time}", "153000")
+                .replace("{ext}", "webp")
+            Text(
+                "示例：$preview",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
 
         SwitchRow(
             title = "覆盖同名文件",

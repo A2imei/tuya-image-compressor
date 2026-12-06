@@ -108,6 +108,8 @@ data class Result(
 /** 与压缩算法无关的输出规则：文件名后缀模式、是否覆盖同名 */
 data class OutOptions(
     val suffixMode: Int = 0,
+    /** suffixMode=3 时的命名模板，支持 {name} {w} {h} {date} {time} {ext} */
+    val template: String = "",
     val overwrite: Boolean = true,
     /** 伪装后缀：实际按目标格式编码，输出却保留原扩展名，便于原地替换原文件 */
     val keepOriginalExt: Boolean = false
@@ -417,7 +419,10 @@ object Compressor {
                 mutex.withLock {
                     // 写盘前最后一道闸：中止了就不落文件
                     if (abortRequested) return null
-                    val raw = Storage.outputName(item.name, null, out.suffixMode)
+                    // 原图原样复制：尺寸没变，模板里的 {w}/{h} 用源尺寸
+                    val raw = Storage.outputName(
+                        item.name, null, out.suffixMode, out.template, item.width, item.height
+                    )
                     val fileName = Storage.uniqueInBatch(raw, usedNames)
                     val target = Storage.target(writeDir, fileName, out.overwrite)
                     writeAtomic(target, src)
@@ -498,7 +503,11 @@ object Compressor {
                         if (abortRequested) return null
                         // 伪装后缀开启时 extOverride 传 null → 保留原扩展名，内容仍是新格式
                         val ext = if (out.keepOriginalExt) null else outcome.ext
-                        val raw = Storage.outputName(item.name, ext, out.suffixMode)
+                        // 模板里的 {w}/{h} 用「缩放后」的尺寸，不是原图尺寸
+                        val outSz = rp.outSize(item.width, item.height)
+                        val raw = Storage.outputName(
+                            item.name, ext, out.suffixMode, out.template, outSz[0], outSz[1]
+                        )
                         val fileName = Storage.uniqueInBatch(raw, usedNames)
                         val target = Storage.target(writeDir, fileName, out.overwrite)
                         writeAtomic(target, outcome.bytes)

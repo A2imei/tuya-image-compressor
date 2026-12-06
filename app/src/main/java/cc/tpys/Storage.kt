@@ -64,12 +64,42 @@ object Storage {
 
     /**
      * 按「输出文件名」设置生成文件名（不含目录）。
-     * [suffixMode]：0 沿用源名 / 1 追加 4 位随机字符 / 2 追加日期时间。
+     * [suffixMode]：0 沿用源名 / 1 追加 4 位随机字符 / 2 追加日期时间 / 3 按模板。
      * [extOverride] 非空时替换原扩展名（例如统一输出 WebP）。
+     * [template] 仅 suffixMode=3 使用，支持 {name} {w} {h} {date} {time} {ext}；
+     *            未写扩展名占位符且模板里没有正确后缀时自动补一次。
      */
-    fun outputName(name: String, extOverride: String?, suffixMode: Int): String {
+    fun outputName(
+        name: String,
+        extOverride: String?,
+        suffixMode: Int,
+        template: String = "",
+        outW: Int = 0,
+        outH: Int = 0
+    ): String {
         val base = name.substringBeforeLast('.', name)
         val ext = extOverride ?: name.substringAfterLast('.', "")
+        if (suffixMode == 3) {
+            val raw = template.ifBlank { "{name}" }
+            val now = Date()
+            val hasExtSlot = raw.contains("{ext}")
+            var s = raw
+                .replace("{name}", base)
+                .replace("{w}", if (outW > 0) "$outW" else "")
+                .replace("{h}", if (outH > 0) "$outH" else "")
+                .replace("{date}", SimpleDateFormat("yyyyMMdd", Locale.US).format(now))
+                .replace("{time}", SimpleDateFormat("HHmmss", Locale.US).format(now))
+                .replace("{ext}", ext)
+            // 文件名非法字符统一换成下划线；结尾的点在 Windows/Android 上都不合法
+            s = s.replace(Regex("""[\\/:*?"<>|\r\n\t]"""), "_").trim().trimEnd('.').take(120)
+            if (s.isBlank()) s = base
+            return when {
+                ext.isEmpty() -> s
+                hasExtSlot -> s
+                s.endsWith(".$ext", ignoreCase = true) -> s
+                else -> "$s.$ext"
+            }
+        }
         val tail = when (suffixMode) {
             1 -> "_" + (1..4).map { RANDOM_CHARS.random() }.joinToString("")
             2 -> "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())

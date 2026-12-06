@@ -112,6 +112,27 @@ data class Params(
         }
     }
 
+    /**
+     * 按当前参数推算「缩放后」的像素尺寸，仅用于输出文件名的 {w}/{h} 占位符。
+     * 与核心库缩放规则一致：先套边模式，再按宽/高上限等比收；
+     * 读不到源尺寸时返回 0,0，模板里对应位置留空而不是瞎编一个数。
+     */
+    fun outSize(srcW: Int, srcH: Int): IntArray {
+        if (srcW <= 0 || srcH <= 0) return intArrayOf(0, 0)
+        val r = resolve(srcW, srcH)
+        var w = srcW
+        var h = srcH
+        if (r.maxW > 0 && w > r.maxW) {
+            h = (h.toLong() * r.maxW / w).toInt().coerceAtLeast(1)
+            w = r.maxW
+        }
+        if (r.maxH > 0 && h > r.maxH) {
+            w = (w.toLong() * r.maxH / h).toInt().coerceAtLeast(1)
+            h = r.maxH
+        }
+        return intArrayOf(w, h)
+    }
+
     fun summary(): String =
         buildString {
             append(formatLabel)
@@ -237,12 +258,17 @@ class Prefs(context: Context) {
             sessionFormat = v.coerceIn(0, 3)
         }
 
-    /** 输出文件名：0 沿用源文件名 / 1 追加随机字符 / 2 追加日期时间。
-     * 对应 1.9 的「输出文件名」三档。
+    /** 输出文件名：0 沿用源文件名 / 1 追加随机字符 / 2 追加日期时间 / 3 按模板。
+     * 对应 1.9 的「输出文件名」三档，模板是后加的第四档。
      */
     var suffixMode: Int
         get() = sp.getInt(KEY_SUFFIX, 0)
-        set(v) = sp.edit().putInt(KEY_SUFFIX, v.coerceIn(0, 2)).apply()
+        set(v) = sp.edit().putInt(KEY_SUFFIX, v.coerceIn(0, 3)).apply()
+
+    /** 自定义命名模板：{name} {w} {h} {date} {time} {ext}，仅 suffixMode=3 使用 */
+    var outNameTemplate: String
+        get() = sp.getString(KEY_OUT_TEMPLATE, "") ?: ""
+        set(v) = sp.edit().putString(KEY_OUT_TEMPLATE, v).apply()
 
     /** 覆盖输出目录里的同名文件；关掉则自动加 (1)(2) */
     var overwrite: Boolean
@@ -471,6 +497,7 @@ class Prefs(context: Context) {
         const val KEY_MAX_H = "max_h"
         const val KEY_MAX_EDGE = "max_edge"
         const val KEY_TARGET_KB = "target_kb"
+        const val KEY_OUT_TEMPLATE = "out_name_template"
         const val KEY_FORMAT = "format"
         const val KEY_OUT_DIR = "out_dir"
         const val KEY_INPUT_DIR = "input_dir"

@@ -340,7 +340,12 @@ fun ProcessScreen(
             ),
             outDir = File(prefs.outDir),
             keepAlive = prefs.keepAlive,
-            out = OutOptions(prefs.suffixMode, prefs.overwrite, prefs.keepOriginalExt),
+            out = OutOptions(
+                suffixMode = prefs.suffixMode,
+                template = prefs.outNameTemplate,
+                overwrite = prefs.overwrite,
+                keepOriginalExt = prefs.keepOriginalExt
+            ),
             batchDir = prefs.batchDir,
             onlyFailed = onlyFailed
         )
