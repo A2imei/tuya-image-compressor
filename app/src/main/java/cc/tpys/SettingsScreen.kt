@@ -925,7 +925,7 @@ fun SettingsScreen(
             text = {
                 Column {
                     Text(
-                        "记录导入、压缩结果与崩溃现场；排查问题时可整份导出。",
+                        "记录导入、压缩结果与崩溃现场；最多 2 MB（4 段 × 512 KB 环形滚动），排查问题时可整份导出。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
