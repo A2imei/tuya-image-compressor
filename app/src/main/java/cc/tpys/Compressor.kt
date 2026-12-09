@@ -16,6 +16,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -256,14 +258,20 @@ object Compressor {
         allowParallel: Boolean = true,
         /** 智能规则：逐张判断，只应用第一条命中的；空列表 = 关 */
         rules: List<Rule> = emptyList(),
+        /**
+         * 原地替换：每张图写回自己的目录，成功后删掉源文件。
+         * 此模式下 outDir / batchDir 不参与写盘，只为兼容调用方保留。
+         */
+        inPlace: Boolean = false,
         onItem: (index: Int, Item) -> Unit
     ): Result = withContext(Dispatchers.IO) {
         // 新批次复位中止标志：上一批的请求不能漏到这一批
         abortRequested = false
 
-        // 开了批次子目录就整批写同一个目录，建一次就够
-        val writeDir = if (batchDir) batchDirOf(outDir, retry) else outDir
-        if (!writeDir.exists()) writeDir.mkdirs()
+        // 开了批次子目录就整批写同一个目录，建一次就够。
+        // 原地模式每张各写自己的父目录，不创建任何输出目录。
+        val writeDir = if (!inPlace && batchDir) batchDirOf(outDir, retry) else outDir
+        if (!inPlace && !writeDir.exists()) writeDir.mkdirs()
 
         // 多路并行共享的一切都在这把锁里更新：计数、去重集合、首输出、
         // onItem 回调（它背后是 Compose 状态，必须串行写）。
@@ -317,7 +325,7 @@ object Compressor {
                                     onItem(index, item.copy(state = ItemState.Running, note = null))
                                 }
                                 // null = 途中被中止：这张不算结果，也不回写列表
-                                val stat = processOne(context, item, p, out, writeDir, usedNames, mutex, rules)
+                                val stat = processOne(context, item, p, out, writeDir, usedNames, mutex, rules, inPlace)
                                     ?: return@withPermit
                                 // 单张结果汇总到共享计数，并把最终状态写回列表
                                 mutex.withLock {
@@ -386,11 +394,15 @@ object Compressor {
         writeDir: File,
         usedNames: MutableSet<String>,
         mutex: Mutex,
-        rules: List<Rule> = emptyList()
+        rules: List<Rule> = emptyList(),
+        inPlace: Boolean = false
     ): Item? {
         // 上一张的「跳过」请求不能漏到这一张。并行时 UI 已隐藏「跳过本张」，
         // SKIP 保持 false，这里清一遍只是维持串行路径的既有语义，无害。
         ImageBridge.clearSkip()
+
+        val srcFile = item.path?.let(::File)
+        val srcMtime = srcFile?.lastModified() ?: 0L
 
         val src = runCatching {
             val direct = item.path
@@ -435,10 +447,16 @@ object Compressor {
                     val raw = Storage.outputName(
                         item.name, null, out.suffixMode, out.template, item.width, item.height
                     )
-                    val fileName = Storage.uniqueInBatch(raw, usedNames)
-                    val target = Storage.target(writeDir, fileName, out.overwrite)
-                    writeAtomic(target, src)
-                    usedNames.add(target.name)
+                    val target = if (inPlace) {
+                        inPlaceTarget(item, raw)
+                    } else {
+                        val fileName = Storage.uniqueInBatch(raw, usedNames)
+                        Storage.target(writeDir, fileName, out.overwrite)
+                    }
+                    if (!inPlace || target.absolutePath != srcFile?.absolutePath) {
+                        writeOne(context, srcFile, target, src, srcMtime, inPlace)
+                    }
+                    if (!inPlace) usedNames.add(target.name)
                     target
                 }
             } catch (e: CancellationException) {
@@ -447,7 +465,11 @@ object Compressor {
                 return item.copy(state = ItemState.Failed, note = "复制失败：${e.message}")
             }
             runCatching {
-                MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), null, null)
+                val paths = buildList {
+                    add(f.absolutePath)
+                    if (inPlace && srcFile != null && !srcFile.exists()) add(srcFile.absolutePath)
+                }
+                MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
             }
             return item.copy(
                 state = ItemState.Skipped,
@@ -520,10 +542,14 @@ object Compressor {
                         val raw = Storage.outputName(
                             item.name, ext, out.suffixMode, out.template, outSz[0], outSz[1]
                         )
-                        val fileName = Storage.uniqueInBatch(raw, usedNames)
-                        val target = Storage.target(writeDir, fileName, out.overwrite)
-                        writeAtomic(target, outcome.bytes)
-                        usedNames.add(target.name)
+                        val target = if (inPlace) {
+                            inPlaceTarget(item, raw)
+                        } else {
+                            val fileName = Storage.uniqueInBatch(raw, usedNames)
+                            Storage.target(writeDir, fileName, out.overwrite)
+                        }
+                        writeOne(context, srcFile, target, outcome.bytes, srcMtime, inPlace)
+                        if (!inPlace) usedNames.add(target.name)
                         target
                     }
                 } catch (e: CancellationException) {
@@ -531,9 +557,13 @@ object Compressor {
                 } catch (e: Throwable) {
                     return item.copy(state = ItemState.Failed, note = "写入失败：${e.message}")
                 }
-                // 直接写文件不会让图库自己发现新图，补一次扫描
+                // 直接写文件不会让图库自己发现新图，补一次扫描；原地换名时旧路径也要扫掉
                 runCatching {
-                    MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), null, null)
+                    val paths = buildList {
+                        add(f.absolutePath)
+                        if (inPlace && srcFile != null && !srcFile.exists()) add(srcFile.absolutePath)
+                    }
+                    MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
                 }
                 item.copy(
                     state = ItemState.Done,
@@ -556,6 +586,87 @@ object Compressor {
                 )
             }
         }
+    }
+
+    /**
+     * 原地模式的目标：必须落在源文件所在目录。
+     * 目标与源同名（真正原地覆盖）可以；命中别的已存在文件则直接失败，
+     * 绝不覆盖用户没选中的文件，也不靠 (1)(2) 多造一份。
+     */
+    private fun inPlaceTarget(item: Item, fileName: String): File {
+        val source = item.path?.let(::File)
+            ?: throw IOException("原地处理缺少源路径")
+        val dir = source.parentFile ?: throw IOException("源文件没有上级目录")
+        val target = File(dir, fileName)
+        if (target.absolutePath != source.absolutePath && target.exists()) {
+            throw IOException("目标同名文件已存在，未覆盖：${target.name}")
+        }
+        return target
+    }
+
+    private fun writeOne(
+        context: Context,
+        source: File?,
+        target: File,
+        bytes: ByteArray,
+        mtime: Long,
+        inPlace: Boolean
+    ) {
+        if (inPlace) {
+            val src = source ?: throw IOException("原地处理缺少源路径")
+            commitInPlace(context, src, target, bytes, mtime)
+        } else {
+            writeAtomic(target, bytes)
+        }
+    }
+
+    /**
+     * 原地事务：完整写到同目录临时文件 → 校验图片头 → 落日志 → 原子改名 → 删源。
+     *
+     * 任何一步失败，源文件都还在；只有新文件完整落地后才删源。
+     * 若改名成功但删源失败，日志故意保留，下次启动继续删，最终仍只剩一份。
+     */
+    private fun commitInPlace(
+        context: Context,
+        source: File,
+        target: File,
+        bytes: ByteArray,
+        mtime: Long
+    ) {
+        val dir = source.parentFile ?: throw IOException("源文件没有上级目录")
+        val free = runCatching { dir.usableSpace }.getOrDefault(0L)
+        // 8MB 余量给文件系统元数据与日志，宁可不做也不要写半张
+        if (free in 1L until bytes.size.toLong() + 8L * 1024 * 1024) {
+            throw IOException("目录剩余空间不足：需要约 ${bytes.size / 1024 / 1024 + 8}MB")
+        }
+        val tmp = File(dir, ".tuya_replace_${System.nanoTime()}_${Thread.currentThread().id}.tmp")
+        var job: File? = null
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            // 编码器出错时宁可保留原图，也不要把坏字节换进去
+            if (!isDecodableImage(tmp)) throw IOException("新文件校验失败，已保留原图")
+            job = InPlaceJournal.prepare(context, source, target, tmp, bytes.size.toLong(), mtime)
+            InPlaceJournal.move(tmp, target)
+            if (target.absolutePath != source.absolutePath && source.exists()) {
+                if (!source.delete()) {
+                    // 成品已落地、源没删掉：日志留着，下次启动重试删源
+                    throw IOException("新文件已写入，但原文件删除失败；重启后会继续清理")
+                }
+            }
+            if (mtime > 0) target.setLastModified(mtime)
+            InPlaceJournal.clear(job)
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    private fun isDecodableImage(f: File): Boolean {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath, o) }
+        return o.outWidth > 0 && o.outHeight > 0
     }
 
     /**

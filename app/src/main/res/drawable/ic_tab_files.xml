@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底栏「文件」图标：文件夹轮廓，和「设置」齿轮同一套 24dp 栅格 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:pathData="M4,7.2C4,6.37 4.67,5.7 5.5,5.7h3.9c0.4,0 0.78,0.16 1.06,0.44l1.04,1.04c0.28,0.28 0.66,0.44 1.06,0.44h5.44c0.83,0 1.5,0.67 1.5,1.5v7.18c0,0.83 -0.67,1.5 -1.5,1.5h-13c-0.83,0 -1.5,-0.67 -1.5,-1.5z"
+        android:fillColor="#00000000"
+        android:strokeColor="#000000"
+        android:strokeWidth="1.7" />
+</vector>

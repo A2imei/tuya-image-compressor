@@ -47,6 +47,9 @@ class MainActivity : ComponentActivity() {
         // 日志最先装：后续初始化若崩溃也能留下现场
         AppLog.install(this)
         AppLog.i("APP", "MainActivity onCreate")
+        // 原地批处理可能在上次进程被杀时留下「新文件已写、旧文件未删」的窗口。
+        // 必须在任何新批次开始前收尾：日志正常为 0 条，启动开销只有一次目录检查。
+        InPlaceJournal.recover(applicationContext)
         enableEdgeToEdge()
         setContent { TuyaApp() }
     }
@@ -69,6 +72,7 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     // rememberLazyListState / rememberScrollState 内部用 rememberSaveable，
     // 因此旋转屏幕、进程重建后位置也能保留。
     val homeListState = rememberLazyListState()
+    val filesListState = rememberLazyListState()
     val settingsScrollState = rememberScrollState()
 
     // 键盘是否顶起：此时底栏直接收起，只有底部操作区随键盘上浮
@@ -128,6 +132,33 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                             selected = tab == 1,
                             onClick = {
                                 if (tab == 1) {
+                                    // 已在文件页再点：回列表顶部，方便继续选
+                                    scope.launch { filesListState.scrollToItem(0) }
+                                } else {
+                                    tab = 1
+                                }
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            icon = {
+                                Icon(
+                                    painterResource(R.drawable.ic_tab_files),
+                                    contentDescription = null
+                                )
+                            },
+                            label = if (barLabel) {
+                                { Text("文件") }
+                            } else null
+                        )
+                        NavigationBarItem(
+                            selected = tab == 2,
+                            onClick = {
+                                if (tab == 2) {
                                     // 已在设置再点：整页滚到底/顶。
                                     scope.launch {
                                         val max = settingsScrollState.maxValue
@@ -137,7 +168,7 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                                         }
                                     }
                                 } else {
-                                    tab = 1
+                                    tab = 2
                                 }
                             },
                             colors = NavigationBarItemDefaults.colors(
@@ -164,6 +195,11 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                         vm = vm,
                         prefs = prefs,
                         listState = homeListState,
+                        compactMode = compactMode
+                    )
+                    1 -> FileBrowserScreen(
+                        prefs = prefs,
+                        listState = filesListState,
                         compactMode = compactMode
                     )
                     else -> SettingsScreen(

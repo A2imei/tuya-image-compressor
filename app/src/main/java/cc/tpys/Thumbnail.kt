@@ -37,12 +37,12 @@ import java.io.File
  * 108MP 的图也不会整张进内存。
  */
 @Composable
-fun Thumbnail(item: Item, size: Dp = 46.dp) {
+fun Thumbnail(item: Item, size: Dp = 46.dp, cacheKey: String = item.key) {
     val context = LocalContext.current
-    var image by remember(item.key) { mutableStateOf<ImageBitmap?>(null) }
+    var image by remember(cacheKey) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(item.key) {
-        image = withContext(Dispatchers.IO) { decodeThumb(context, item, size) }
+    LaunchedEffect(cacheKey) {
+        image = withContext(Dispatchers.IO) { decodeThumb(context, item, size, cacheKey) }
     }
 
     Box(
@@ -70,7 +70,7 @@ fun Thumbnail(item: Item, size: Dp = 46.dp) {
  * 长列表上下滑会一顿一顿。按「可用堆的 1/8」设上限，一张 112×112 的
  * ARGB 约 49KB，通常能放上千张，也不需要手动清理。
  */
-private object ThumbCache {
+internal object ThumbCache {
     private val maxKb = (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt().coerceAtLeast(4096)
 
     val lru = object : LruCache<String, ImageBitmap>(maxKb) {
@@ -79,9 +79,14 @@ private object ThumbCache {
     }
 }
 
-private fun decodeThumb(context: Context, item: Item, size: Dp): ImageBitmap? = runCatching {
+internal fun decodeThumb(
+    context: Context,
+    item: Item,
+    size: Dp,
+    keyHint: String = item.key
+): ImageBitmap? = runCatching {
     val px = (size.value * context.resources.displayMetrics.density).toInt().coerceIn(48, 320)
-    val cacheKey = "${item.key}@$px"
+    val cacheKey = "$keyHint@$px"
     ThumbCache.lru.get(cacheKey)?.let { return@runCatching it }
 
     val source = if (item.path != null) {
