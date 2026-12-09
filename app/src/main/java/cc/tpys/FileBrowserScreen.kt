@@ -209,9 +209,10 @@ fun FileBrowserScreen(
         SortDialog(
             initial = vm.sortMode,
             initialReverse = vm.sortReverse,
+            initialLocalOnly = vm.hasFolderSort(),
             onDismiss = { sortOpen = false },
-            onApply = { mode, reverse ->
-                vm.setSort(mode, reverse)
+            onApply = { mode, reverse, localOnly ->
+                vm.setSort(mode, reverse, localOnly)
                 sortOpen = false
             }
         )
@@ -606,11 +607,13 @@ private fun FileThumb(entry: FileEntry, showThumb: Boolean) {
 private fun SortDialog(
     initial: FileSort,
     initialReverse: Boolean,
+    initialLocalOnly: Boolean,
     onDismiss: () -> Unit,
-    onApply: (FileSort, Boolean) -> Unit
+    onApply: (FileSort, Boolean, Boolean) -> Unit
 ) {
     var mode by remember { mutableStateOf(initial) }
     var reverse by remember { mutableStateOf(initialReverse) }
+    var localOnly by remember { mutableStateOf(initialLocalOnly) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -642,6 +645,22 @@ private fun SortDialog(
                     Checkbox(checked = reverse, onCheckedChange = { reverse = it })
                     Text("逆向排序", style = MaterialTheme.typography.bodyMedium)
                 }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { localOnly = !localOnly }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = localOnly, onCheckedChange = { localOnly = it })
+                    Text("仅应用在该文件夹", style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(
+                    "勾选后只记住当前目录；不勾选则应用到全部文件夹",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text(
                     "文件夹始终在前；逆向只反转同组内的顺序",
                     style = MaterialTheme.typography.labelSmall,
@@ -650,7 +669,7 @@ private fun SortDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(mode, reverse) }) { Text("应用") }
+            TextButton(onClick = { onApply(mode, reverse, localOnly) }) { Text("应用") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

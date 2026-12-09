@@ -132,8 +132,15 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                             selected = tab == 1,
                             onClick = {
                                 if (tab == 1) {
-                                    // 已在文件页再点：回列表顶部，方便继续选
-                                    scope.launch { filesListState.scrollToItem(0) }
+                                    // 已在文件页再点：列表在顶就去底，否则回顶，和主页一致。
+                                    scope.launch {
+                                        val total = filesListState.layoutInfo.totalItemsCount
+                                        if (total > 0) {
+                                            val atTop = filesListState.firstVisibleItemIndex == 0 &&
+                                                filesListState.firstVisibleItemScrollOffset == 0
+                                            filesListState.scrollToItem(if (atTop) total - 1 else 0)
+                                        }
+                                    }
                                 } else {
                                     tab = 1
                                 }

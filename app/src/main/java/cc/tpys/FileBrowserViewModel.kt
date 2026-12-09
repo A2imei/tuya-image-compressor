@@ -22,6 +22,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONObject
 
 /** 文件页排序：文件夹始终在前，卷内按这里的键排。 */
 enum class FileSort(val label: String) {
@@ -30,6 +31,8 @@ enum class FileSort(val label: String) {
     Date("按日期"),
     Type("按类型")
 }
+
+private data class SortChoice(val mode: FileSort, val reverse: Boolean)
 
 /** 文件页的一条：目录或文件。非图片文件可以看见，但不能被选中处理。 */
 data class FileEntry(
@@ -64,16 +67,19 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = Prefs(app)
     private val browseSp = app.getSharedPreferences("tuya_file_browser", 0)
 
+    private val startDir = initialDir()
+    private var folderSorts: MutableMap<String, SortChoice> = readFolderSorts()
+
     var sortMode by mutableStateOf(
-        runCatching {
-            FileSort.valueOf(browseSp.getString("sort", FileSort.Name.name) ?: FileSort.Name.name)
-        }.getOrDefault(FileSort.Name)
+        folderSorts[startDir.absolutePath]?.mode ?: readGlobalSort().mode
     )
         private set
-    var sortReverse by mutableStateOf(browseSp.getBoolean("sort_reverse", false))
+    var sortReverse by mutableStateOf(
+        folderSorts[startDir.absolutePath]?.reverse ?: readGlobalSort().reverse
+    )
         private set
 
-    var currentDir by mutableStateOf(initialDir())
+    var currentDir by mutableStateOf(startDir)
         private set
     var entries by mutableStateOf<List<FileEntry>>(emptyList())
         private set
@@ -135,19 +141,61 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         return Environment.getExternalStorageDirectory()
     }
 
+    /** 全局排序：没有目录覆盖时，所有新进入的目录都用它。 */
+    private fun readGlobalSort(): SortChoice {
+        val mode = runCatching {
+            FileSort.valueOf(browseSp.getString("sort", FileSort.Name.name) ?: FileSort.Name.name)
+        }.getOrDefault(FileSort.Name)
+        return SortChoice(mode, browseSp.getBoolean("sort_reverse", false))
+    }
+
+    /** 只对某些目录生效的排序，按绝对路径保存。 */
+    private fun readFolderSorts(): MutableMap<String, SortChoice> {
+        val out = mutableMapOf<String, SortChoice>()
+        val raw = browseSp.getString("folder_sorts", null) ?: return out
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return out
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val path = keys.next()
+            val item = obj.optJSONObject(path) ?: continue
+            val mode = runCatching {
+                FileSort.valueOf(item.optString("m", FileSort.Name.name))
+            }.getOrNull() ?: continue
+            out[path] = SortChoice(mode, item.optBoolean("r", false))
+        }
+        return out
+    }
+
+    private fun persistFolderSorts() {
+        val obj = JSONObject()
+        folderSorts.forEach { (path, choice) ->
+            obj.put(path, JSONObject().put("m", choice.mode.name).put("r", choice.reverse))
+        }
+        browseSp.edit().putString("folder_sorts", obj.toString()).apply()
+    }
+
+    private fun sortFor(dir: File): SortChoice =
+        folderSorts[dir.absolutePath] ?: readGlobalSort()
+
+    /** 当前目录是否有独立排序；排序弹窗用它决定「仅应用在该文件夹」的初始勾选。 */
+    fun hasFolderSort(): Boolean = folderSorts.containsKey(currentDir.absolutePath)
+
     fun init() {
         if (entries.isEmpty() && listError == null) load(currentDir)
     }
 
     fun load(dir: File = currentDir) {
         if (loading) return
+        val choice = sortFor(dir)
         viewModelScope.launch {
             loading = true
             val result = withContext(Dispatchers.IO) {
-                runCatching { FileScan.list(dir, sortMode, sortReverse) }
+                runCatching { FileScan.list(dir, choice.mode, choice.reverse) }
             }
             loading = false
             result.onSuccess {
+                sortMode = choice.mode
+                sortReverse = choice.reverse
                 currentDir = dir
                 entries = it
                 listError = null
@@ -174,10 +222,23 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() = load(currentDir)
 
-    fun setSort(mode: FileSort, reverse: Boolean) {
+    /**
+     * @param localOnly true 时只记住当前目录；false 时写入全局并清掉所有目录覆盖，
+     *                  保证“应用到全部文件夹”的语义。
+     */
+    fun setSort(mode: FileSort, reverse: Boolean, localOnly: Boolean) {
+        if (localOnly) {
+            folderSorts[currentDir.absolutePath] = SortChoice(mode, reverse)
+            persistFolderSorts()
+        } else {
+            browseSp.edit().putString("sort", mode.name).putBoolean("sort_reverse", reverse).apply()
+            if (folderSorts.isNotEmpty()) {
+                folderSorts.clear()
+                persistFolderSorts()
+            }
+        }
         sortMode = mode
         sortReverse = reverse
-        browseSp.edit().putString("sort", mode.name).putBoolean("sort_reverse", reverse).apply()
         load(currentDir)
     }
 
