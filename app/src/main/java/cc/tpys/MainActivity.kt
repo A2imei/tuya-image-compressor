@@ -24,9 +24,14 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +77,24 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     var paletteId by remember { mutableStateOf(prefs.paletteId) }
     var compactMode by rememberSaveable { mutableStateOf(prefs.compactMode) }
     val scope = rememberCoroutineScope()
+    // Messages from the view models and the screens land here. A snackbar wraps
+    // long text on as many lines as it needs, unlike a toast.
+    val snackbar = remember { SnackbarHostState() }
+    val messenger = remember(snackbar, scope) {
+        Messenger { text ->
+            scope.launch {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(text, withDismissAction = true, duration = SnackbarDuration.Long)
+            }
+        }
+    }
+
+    LaunchedEffect(vm.message) {
+        vm.message?.let {
+            messenger.post(it)
+            vm.message = null
+        }
+    }
 
     // Scroll positions of both tabs are hoisted here: a Screen leaves composition on
     // a tab switch, and state kept inside would be lost. rememberLazyListState and
@@ -85,9 +108,17 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     val density = LocalDensity.current
     val imeUp = WindowInsets.ime.getBottom(density) > 0
 
-    CompositionLocalProvider(LocalStrings provides strings) {
+    CompositionLocalProvider(LocalStrings provides strings, LocalMessenger provides messenger) {
         TuyaTheme(themeMode = themeMode, paletteId = paletteId) {
             Scaffold(
+                snackbarHost = {
+                    SnackbarHost(snackbar) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+                        )
+                    }
+                },
                 // Bottom insets belong to the bottom bar: while the keyboard is up the
                 // bar is not composed, content reaches the bottom edge and the action
                 // area floats above the keyboard with imePadding, so nothing is pushed.

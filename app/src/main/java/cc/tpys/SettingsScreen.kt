@@ -1,7 +1,6 @@
 package cc.tpys
 
 import android.content.pm.PackageManager
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -92,6 +93,7 @@ fun SettingsScreen(
     onPaletteChange: (String) -> Unit
 ) {
     val s = LocalStrings.current
+    val messenger = LocalMessenger.current
     val context = LocalContext.current
 
     var keepAlive by remember { mutableStateOf(prefs.keepAlive) }
@@ -279,9 +281,10 @@ fun SettingsScreen(
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(top = 8.dp)
         )
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             FilterChip(
                 selected = webpMethod == 4,
@@ -294,7 +297,7 @@ fun SettingsScreen(
                 onClick = {
                     webpMethod = 6
                     prefs.webpMethod = 6
-                    Toast.makeText(context, s.webpM6Toast, Toast.LENGTH_LONG).show()
+                    messenger.post(s.webpM6Toast)
                 },
                 label = { Text(s.webpM6) },
                 colors = chipColors
@@ -327,17 +330,11 @@ fun SettingsScreen(
             sharpYuv = it
             prefs.sharpYuv = it
             if (it && webpMode != 0) {
-                Toast.makeText(
-                    context,
-                    s.sharpYuvLossyOnly,
-                    Toast.LENGTH_LONG
-                ).show()
+                messenger.post(s.sharpYuvLossyOnly)
+
             } else if (it) {
-                Toast.makeText(
-                    context,
-                    s.sharpYuvColorOnly,
-                    Toast.LENGTH_LONG
-                ).show()
+                messenger.post(s.sharpYuvColorOnly)
+
             }
         }
 
@@ -408,9 +405,10 @@ fun SettingsScreen(
 
     val interfaceSection: @Composable () -> Unit = {
         SectionTitle(s.sectionBottomBar)
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             FilterChip(
                 selected = barLabel,
@@ -596,13 +594,13 @@ fun SettingsScreen(
                         val dir = File(prefs.outDir)
                         // Only block the action instead of the input field, so the user can see why it is not allowed
                         if (!Storage.isSafeToClear(dir)) {
-                            Toast.makeText(context, s.clearBlocked, Toast.LENGTH_LONG)
-                                .show()
+                            messenger.post(s.clearBlocked)
+
                             return@launch
                         }
                         val st = withContext(Dispatchers.IO) { Storage.dirStat(dir) }
                         if (st.files == 0) {
-                            Toast.makeText(context, s.clearAlreadyEmpty, Toast.LENGTH_SHORT).show()
+                            messenger.post(s.clearAlreadyEmpty)
                         } else {
                             pendingClear = st
                         }
@@ -629,9 +627,11 @@ fun SettingsScreen(
         Spacer(Modifier.height(10.dp))
 
         SectionTitle(s.sectionOutName)
-        Row(
+        // Wrap instead of sharing one fixed row, so longer translations keep their width
+        FlowRow(
             Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             suffixOptions(s).forEach { (value, label) ->
                 FilterChip(
@@ -927,12 +927,8 @@ fun SettingsScreen(
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) { Storage.clearDir(dir) }
                             clearing = false
-                            Toast.makeText(
-                                context,
-                                if (ok) s.clearDone(st.files)
-                                else s.clearPartial,
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            messenger.post(if (ok) s.clearDone(st.files) else s.clearPartial)
+
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -1074,7 +1070,7 @@ fun SettingsScreen(
 
     logToast?.let { msg ->
         LaunchedEffect(msg) {
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            messenger.post(msg)
             logToast = null
         }
     }
@@ -1120,7 +1116,11 @@ private fun RuleEditorDialog(
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 10.dp)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     fmtNames.forEach { v ->
                         FilterChip(
                             selected = fmts.contains(v),
@@ -1195,8 +1195,9 @@ private fun RuleEditorDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(top = 6.dp)
                 ) {
                     listOf<Pair<Int?, String>>(

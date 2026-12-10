@@ -1,6 +1,5 @@
 package cc.tpys
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -84,6 +83,7 @@ fun FileBrowserScreen(
     compactMode: Boolean
 ) {
     val s = LocalStrings.current
+    val messenger = LocalMessenger.current
     val context = LocalContext.current
     val vm: FileBrowserViewModel = viewModel()
     var showThumb by remember { mutableStateOf(prefs.showThumb) }
@@ -101,7 +101,7 @@ fun FileBrowserScreen(
 
     LaunchedEffect(vm.message) {
         vm.message?.let {
-            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            messenger.post(it)
             vm.message = null
         }
     }
@@ -314,7 +314,7 @@ fun FileBrowserScreen(
             compact = compactMode,
             onStart = {
                 if (vm.selected.isEmpty()) {
-                    Toast.makeText(context, s.swipeHint, Toast.LENGTH_SHORT).show()
+                    messenger.post(s.swipeHint)
                 } else {
                     confirmStart = true
                 }
@@ -556,6 +556,7 @@ private fun FileRow(
 @Composable
 private fun FileThumb(entry: FileEntry, showThumb: Boolean) {
     val s = LocalStrings.current
+    val messenger = LocalMessenger.current
     val context = LocalContext.current
     val thumbItem = remember(entry.path, entry.file.lastModified(), entry.file.length()) {
         Item(
@@ -701,6 +702,7 @@ private fun SortOption(label: String, value: FileSort, current: FileSort, onPick
 @Composable
 private fun DirectoryTreeDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit) {
     val s = LocalStrings.current
+    val messenger = LocalMessenger.current
     val context = LocalContext.current
     val roots = remember { FileScan.volumes(context.applicationContext as android.app.Application) }
     val crumbs = vm.breadcrumbs()

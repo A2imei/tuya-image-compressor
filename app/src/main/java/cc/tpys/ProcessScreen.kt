@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -31,6 +30,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -147,9 +148,12 @@ internal fun WebpModeChips(
         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
         selectedLabelColor = MaterialTheme.colorScheme.primary
     )
-    Row(
-        modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    // Chips wrap onto a second row instead of shrinking: in a fixed row a long
+    // translation would be squeezed into an extremely tall chip.
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         FilterChip(
             selected = selected == 0,
@@ -235,6 +239,7 @@ fun ProcessScreen(
     compactMode: Boolean
 ) {
     val s = LocalStrings.current
+    val messenger = LocalMessenger.current
     val context = LocalContext.current
     var needPermission by remember { mutableStateOf(!Storage.hasAllFilesAccess()) }
     var params by remember { mutableStateOf(prefs.params()) }
@@ -368,7 +373,7 @@ fun ProcessScreen(
                 r.failed > 0 -> s.deletePartial(r.deleted, fmtSize(r.freed), r.failed)
                 else -> s.deleteDone(r.deleted, fmtSize(r.freed))
             }
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            messenger.post(msg)
         }
     }
 
@@ -596,12 +601,8 @@ fun ProcessScreen(
                             onEngineChange = { e ->
                                 engine = e
                                 prefs.engine = e
-                                Toast.makeText(
-                                    context,
-                                    if (e == 0) s.engineDescApp
-                                    else s.engineDescSystem,
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                messenger.post(if (e == 0) s.engineDescApp else s.engineDescSystem)
+
                             },
                             onEngineLongClick = { showEngineInfo = true },
                             keepOriginalExt = keepOriginalExt,
@@ -609,21 +610,15 @@ fun ProcessScreen(
                                 keepOriginalExt = on
                                 prefs.keepOriginalExt = on
                                 if (on) {
-                                    Toast.makeText(
-                                        context,
-                                        s.disguiseHint,
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    messenger.post(s.disguiseHint)
+
                                 }
                             },
                             onDeleteOriginals = if (vm.hasOriginals()) {
                                 {
                                     if (vm.running) {
-                                        Toast.makeText(
-                                            context,
-                                            s.runningWaitDelete,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        messenger.post(s.runningWaitDelete)
+
                                     } else {
                                         deleteAsk = 1
                                     }
@@ -1185,9 +1180,11 @@ internal fun ParamsBody(
         // Output format: back to the standard two row layout, with the title on its own line and the four buttons on the next,
         // which avoids the uneven baseline and crooked look of a title sharing a row with chips.
         Text(s.labelOutFormat, style = MaterialTheme.typography.labelLarge)
-        Row(
+        // Wrap instead of sharing one fixed row, so longer translations keep their width
+        FlowRow(
             Modifier.fillMaxWidth().padding(top = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             formatOptions(s).forEach { (value, label) ->
                 FilterChip(
@@ -1720,6 +1717,7 @@ private fun ItemProgress(enabled: Boolean) {
 @Composable
 private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
     val s = LocalStrings.current
+    val messenger = LocalMessenger.current
     val context = LocalContext.current
     val outPath = item.outPath?.takeIf { compare && it.isNotBlank() }
 
