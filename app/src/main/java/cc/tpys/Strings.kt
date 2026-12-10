@@ -617,7 +617,7 @@ object StringsZh : Strings {
         else -> "有损"
     }
 
-    override val paletteDefault: String = "默认"
+    override val paletteDefault: String = "Default"
     override fun paletteName(id: String): String = when (id) {
         "violet" -> "紫罗兰"
         "teal" -> "青碧"
@@ -1196,7 +1196,7 @@ object StringsEn : Strings {
         else -> "Lossy"
     }
 
-    override val paletteDefault: String = "默认"
+    override val paletteDefault: String = "Default"
     override fun paletteName(id: String): String = when (id) {
         "violet" -> "Violet"
         "teal" -> "Teal"
