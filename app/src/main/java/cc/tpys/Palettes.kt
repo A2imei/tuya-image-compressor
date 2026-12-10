@@ -72,8 +72,37 @@ val TuyaPalettes = listOf(
     ),
 )
 
-fun paletteById(id: String?): TuyaPalette =
-    TuyaPalettes.firstOrNull { it.id == id } ?: TuyaPalettes.first()
+/** Stable ids of the two palette slots the user can color. */
+const val CUSTOM_PALETTE_1 = "custom1"
+const val CUSTOM_PALETTE_2 = "custom2"
+
+/**
+ * Builds a palette from a single accent color. Containers are the accent mixed
+ * with white for the light scheme and with black for the dark one, and the
+ * secondary tone keeps the hue while losing saturation toward gray, so one pick
+ * still yields a coherent scheme instead of asking for six separate colors.
+ */
+fun customPalette(id: String, accent: Color): TuyaPalette = TuyaPalette(
+    id = id,
+    lightPrimary = accent,
+    lightContainer = lerp(accent, Color.White, 0.86f),
+    darkPrimary = lerp(accent, Color.White, 0.45f),
+    darkContainer = lerp(accent, Color.Black, 0.68f),
+    lightSecondary = lerp(accent, Color(0xFF4A5058), 0.45f),
+    darkSecondary = lerp(accent, Color.White, 0.55f),
+)
+
+/**
+ * Display order of all palettes: the seven built-in ones followed by the two user
+ * colored slots, which keeps the three column grid full (nine cards, three rows).
+ */
+fun allPalettes(custom1: Int, custom2: Int): List<TuyaPalette> = TuyaPalettes + listOf(
+    customPalette(CUSTOM_PALETTE_1, Color(custom1)),
+    customPalette(CUSTOM_PALETTE_2, Color(custom2)),
+)
+
+fun paletteById(id: String?, palettes: List<TuyaPalette>): TuyaPalette =
+    palettes.firstOrNull { it.id == id } ?: palettes.first()
 
 // Neutrals are fixed per mode; a palette only swaps accents.
 private val LightBg = Color(0xFFF7F9FC)

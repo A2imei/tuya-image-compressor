@@ -29,7 +29,7 @@ fun isDarkTheme(themeMode: Int, systemDark: Boolean): Boolean = when (themeMode)
 @Composable
 fun TuyaTheme(
     themeMode: Int,
-    paletteId: String,
+    palette: TuyaPalette,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = isDarkTheme(themeMode, isSystemInDarkTheme())
@@ -43,5 +43,5 @@ fun TuyaTheme(
             }
         }
     }
-    MaterialTheme(colorScheme = schemeFor(paletteById(paletteId), darkTheme), content = content)
+    MaterialTheme(colorScheme = schemeFor(palette, darkTheme), content = content)
 }

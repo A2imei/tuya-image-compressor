@@ -51,6 +51,20 @@ interface Strings {
     val paletteDefault: String
     fun paletteName(id: String): String
 
+    // ------------------------------------------------------------ appearance editors
+
+    /** Opens the accent editor of a user colored palette. */
+    val paletteAdjust: String
+    val paletteEditTitle: String
+    val hueLabel: String
+    val satLabel: String
+    val brightLabel: String
+
+    /** Language section of the settings screen. */
+    val sectionLanguage: String
+    val langChinese: String
+    val langEnglish: String
+
     // ------------------------------------------------------------ parameter labels
 
     val formatFollowInput: String
@@ -617,7 +631,7 @@ object StringsZh : Strings {
         else -> "有损"
     }
 
-    override val paletteDefault: String = "Default"
+    override val paletteDefault: String = "默认"
     override fun paletteName(id: String): String = when (id) {
         "violet" -> "紫罗兰"
         "teal" -> "青碧"
@@ -625,8 +639,20 @@ object StringsZh : Strings {
         "emerald" -> "翡翠"
         "graphite" -> "石墨"
         "mono" -> "素墨"
+        "custom1" -> "自定义 1"
+        "custom2" -> "自定义 2"
         else -> "经典"
     }
+
+    override val paletteAdjust: String = "调整颜色"
+    override val paletteEditTitle: String = "自定义配色"
+    override val hueLabel: String = "色相"
+    override val satLabel: String = "饱和度"
+    override val brightLabel: String = "明度"
+
+    override val sectionLanguage: String = "语言"
+    override val langChinese: String = "中文"
+    override val langEnglish: String = "English"
 
     override val formatFollowInput: String = "跟随输入"
     override val webpLossless: String = "WEBP 无损"
@@ -1204,8 +1230,20 @@ object StringsEn : Strings {
         "emerald" -> "Emerald"
         "graphite" -> "Graphite"
         "mono" -> "Mono ink"
+        "custom1" -> "Custom 1"
+        "custom2" -> "Custom 2"
         else -> "Classic"
     }
+
+    override val paletteAdjust: String = "Adjust color"
+    override val paletteEditTitle: String = "Custom palette"
+    override val hueLabel: String = "Hue"
+    override val satLabel: String = "Saturation"
+    override val brightLabel: String = "Brightness"
+
+    override val sectionLanguage: String = "Language"
+    override val langChinese: String = "中文"
+    override val langEnglish: String = "English"
 
     override val formatFollowInput: String = "Follow input"
     override val webpLossless: String = "WEBP lossless"
@@ -1701,17 +1739,30 @@ object StringsEn : Strings {
     // @@EN_END
 }
 
-/** Resolves the table from an Android [Context] configuration. */
+/** Resolves the table from the in-app language choice or the system locale. */
 object AppStrings {
 
     fun forLanguage(language: String?): Strings =
         if (language?.lowercase(Locale.ROOT) == "zh") StringsZh else StringsEn
 
+    /**
+     * Resolves the table for a stored choice: "zh" and "en" pin one table, anything
+     * else follows the system locale, so the in-app switch never depends on the
+     * system per-app language screen.
+     */
+    fun forChoice(choice: String?, context: Context): Strings = when (choice) {
+        Prefs.LANG_ZH -> StringsZh
+        Prefs.LANG_EN -> StringsEn
+        else -> forLanguage(context.resources.configuration.locales[0]?.language)
+    }
+
     fun of(context: Context): Strings {
-        val conf = context.resources.configuration
-        val tag = conf.locales[0]?.language
-        // Chinese is the source language; any Chinese variant keeps the original table.
-        return forLanguage(tag)
+        val app = context.applicationContext
+        // Same preferences file as Prefs; read directly so non-composable code
+        // (view models, notifier, service) honours the stored choice as well.
+        val choice = app.getSharedPreferences("tuya", Context.MODE_PRIVATE)
+            .getString(Prefs.KEY_APP_LANG, Prefs.LANG_SYSTEM)
+        return forChoice(choice, app)
     }
 }
 

@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -50,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,8 +93,12 @@ fun SettingsScreen(
     onBarLabelChange: (Boolean) -> Unit,
     themeMode: Int,
     paletteId: String,
+    palettes: List<TuyaPalette>,
     onThemeModeChange: (Int) -> Unit,
-    onPaletteChange: (String) -> Unit
+    onPaletteChange: (String) -> Unit,
+    onCustomColorChange: (String, Int) -> Unit,
+    langChoice: String,
+    onLangChoiceChange: (String) -> Unit
 ) {
     val s = LocalStrings.current
     val messenger = LocalMessenger.current
@@ -110,6 +118,8 @@ fun SettingsScreen(
     var showThumb by remember { mutableStateOf(prefs.showThumb) }
     var tapPreview by remember { mutableStateOf(prefs.tapPreview) }
     var multiSelect by remember { mutableStateOf(prefs.multiSelect) }
+    // Palette id whose accent editor is open, null when closed
+    var editingPalette by remember { mutableStateOf<String?>(null) }
     var itemProgress by remember { mutableStateOf(prefs.itemProgress) }
     var parallel by remember { mutableStateOf(prefs.parallel) }
     var optPng by remember { mutableStateOf(prefs.optPng) }
@@ -546,10 +556,41 @@ fun SettingsScreen(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        PaletteGrid(selectedId = paletteId) {
-            onPaletteChange(it)
-            prefs.paletteId = it
+        PaletteGrid(
+            palettes = palettes,
+            selectedId = paletteId,
+            onSelect = {
+                onPaletteChange(it)
+                prefs.paletteId = it
+            }
+        )
+        if (paletteId == CUSTOM_PALETTE_1 || paletteId == CUSTOM_PALETTE_2) {
+            // The accent of a custom slot is edited right where it is picked: the
+            // entry only appears while one of the two customizable palettes is active.
+            TextButton(onClick = { editingPalette = paletteId }) {
+                Text(
+                    s.paletteAdjust + " · " + s.paletteName(paletteId),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
         }
+        editingPalette?.let { id ->
+            val current = palettes.firstOrNull { it.id == id }?.lightPrimary ?: Color(0xFF2F6FEB)
+            CustomPaletteDialog(
+                paletteId = id,
+                initial = current,
+                onDismiss = { editingPalette = null },
+                onApply = {
+                    onCustomColorChange(id, it.toArgb())
+                    editingPalette = null
+                }
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SectionTitle(s.sectionLanguage)
+        LanguageRow(selected = langChoice, onSelect = onLangChoiceChange)
 
         Spacer(Modifier.height(10.dp))
 
@@ -1538,15 +1579,18 @@ private fun ThemeModeRow(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 /**
- * Palette grid: six palettes in two rows of three, each card showing a three color preview on top
- * (light primary, dark background, dark primary) with its name below. The outer container scrolls vertically,
- * so the grid is built from rows instead of a LazyVerticalGrid.
+ * Palette grid: nine entries in three columns, so every row is full. The last two
+ * cards take a user chosen accent instead of a built-in one. The outer container
+ * scrolls vertically, so the grid is built from rows rather than a lazy grid.
  */
 @Composable
-private fun PaletteGrid(selectedId: String, onSelect: (String) -> Unit) {
-    val s = LocalStrings.current
+private fun PaletteGrid(
+    palettes: List<TuyaPalette>,
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TuyaPalettes.chunked(3).forEach { row ->
+        palettes.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { p ->
                     PaletteCard(
@@ -1556,7 +1600,8 @@ private fun PaletteGrid(selectedId: String, onSelect: (String) -> Unit) {
                         onClick = { onSelect(p.id) }
                     )
                 }
-                // Six palettes fit two rows of three; if that ever changes, add equal width spacers so the last card is not stretched
+                // Equal width spacers keep the last card from stretching if the
+                // palette count ever stops being a multiple of three
                 if (row.size < 3) repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
@@ -1590,6 +1635,8 @@ private fun PaletteCard(
             Box(Modifier.weight(1f).fillMaxHeight().background(palette.darkPrimary))
         }
         Spacer(Modifier.height(6.dp))
+        // Name, the default marker and the selection check share one line: a badge
+        // on its own line read as a stray label under the name
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 s.paletteName(palette.id),
@@ -1599,16 +1646,95 @@ private fun PaletteCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (palette.isDefault) {
+                Text(
+                    s.paletteDefault,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1
+                )
+            }
             if (selected) {
-                Text("✓", color = scheme.primary, style = MaterialTheme.typography.bodyMedium)
+                Text(" ✓", color = scheme.primary, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        if (palette.isDefault) {
-            Text(
-                s.paletteDefault,
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant.copy(alpha = 0.85f)
-            )
+    }
+}
+
+/** In-app language: follow the system, or pin Chinese or English. */
+@Composable
+private fun LanguageRow(selected: String, onSelect: (String) -> Unit) {
+    val s = LocalStrings.current
+    val options = listOf(
+        Prefs.LANG_SYSTEM to s.themeFollow,
+        Prefs.LANG_ZH to s.langChinese,
+        Prefs.LANG_EN to s.langEnglish
+    )
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        options.forEachIndexed { i, (value, label) ->
+            SegmentedButton(
+                selected = selected == value,
+                onClick = { onSelect(value) },
+                shape = SegmentedButtonDefaults.itemShape(i, options.size)
+            ) { Text(label, fontSize = 13.sp, maxLines = 1) }
         }
+    }
+}
+
+/**
+ * Accent editor of the two customizable palettes. One hue, saturation and
+ * brightness triple drives the accent, and the derived light and dark schemes
+ * preview live above the sliders, so the result is visible before saving.
+ */
+@Composable
+private fun CustomPaletteDialog(
+    paletteId: String,
+    initial: Color,
+    onDismiss: () -> Unit,
+    onApply: (Color) -> Unit
+) {
+    val s = LocalStrings.current
+    val hsv = remember(initial) {
+        val values = FloatArray(3)
+        android.graphics.Color.colorToHSV(initial.toArgb(), values)
+        values
+    }
+    var hue by remember { mutableFloatStateOf(hsv[0]) }
+    var sat by remember { mutableFloatStateOf(hsv[1]) }
+    // Keep the picked value inside a range that stays legible as a primary color
+    var bright by remember { mutableFloatStateOf(hsv[2].coerceIn(0.35f, 0.85f)) }
+    val accent = Color.hsv(hue, sat, bright)
+    val preview = customPalette(paletteId, accent)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(s.paletteEditTitle) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp))) {
+                    Box(Modifier.weight(1f).fillMaxHeight().background(preview.lightPrimary))
+                    Box(Modifier.weight(1f).fillMaxHeight().background(PalettePreviewBackdrop))
+                    Box(Modifier.weight(1f).fillMaxHeight().background(preview.darkPrimary))
+                }
+                ChannelSlider(s.hueLabel, hue, 0f..360f) { hue = it }
+                ChannelSlider(s.satLabel, sat, 0f..1f) { sat = it }
+                ChannelSlider(s.brightLabel, bright, 0.2f..0.95f) { bright = it }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(accent) }) { Text(s.save) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.cancel) } }
+    )
+}
+
+@Composable
+private fun ChannelSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    Column(Modifier.padding(top = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium)
+        Slider(value = value, onValueChange = onChange, valueRange = range)
     }
 }

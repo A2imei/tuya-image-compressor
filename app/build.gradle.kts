@@ -14,10 +14,10 @@ android {
         applicationId = "cc.tpys"
         minSdk = 31
         targetSdk = 37
-        versionCode = 80
-        versionName = "2.6.2"
+        versionCode = 81
+        versionName = "2.6.3"
 
-        // 自用，只编自己手机的架构
+        // Personal build: only the ABI of this phone
         ndk {
             abiFilters += "arm64-v8a"
         }

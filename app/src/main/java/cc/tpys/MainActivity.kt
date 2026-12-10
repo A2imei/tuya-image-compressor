@@ -66,15 +66,22 @@ class MainActivity : ComponentActivity() {
 fun TuyaApp(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
-    // The table follows the system or in-app language; a configuration change
-    // recreates the activity, so this value is always current.
-    val strings = AppStrings.of(context)
+    // The table follows the in-app language choice: following the system picks the
+    // locale table, a pinned choice ignores the system settings entirely.
+    var langChoice by remember { mutableStateOf(prefs.appLang) }
+    val strings = remember(langChoice) { AppStrings.forChoice(langChoice, context) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var barLabel by rememberSaveable { mutableStateOf(prefs.barLabel) }
     // Theme state is hoisted here: changing the palette or the mode in settings
     // must recompose the whole tree immediately
     var themeMode by remember { mutableIntStateOf(prefs.themeMode) }
     var paletteId by remember { mutableStateOf(prefs.paletteId) }
+    // Accents of the two user colored palettes; editing them recolors the grid
+    // previews and, when selected, the live theme at once.
+    var custom1 by remember { mutableIntStateOf(prefs.custom1) }
+    var custom2 by remember { mutableIntStateOf(prefs.custom2) }
+    val palettes = remember(custom1, custom2) { allPalettes(custom1, custom2) }
+    val palette = remember(palettes, paletteId) { paletteById(paletteId, palettes) }
     var compactMode by rememberSaveable { mutableStateOf(prefs.compactMode) }
     val scope = rememberCoroutineScope()
     // Messages from the view models and the screens land here. A snackbar wraps
@@ -109,7 +116,7 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     val imeUp = WindowInsets.ime.getBottom(density) > 0
 
     CompositionLocalProvider(LocalStrings provides strings, LocalMessenger provides messenger) {
-        TuyaTheme(themeMode = themeMode, paletteId = paletteId) {
+        TuyaTheme(themeMode = themeMode, palette = palette) {
             Scaffold(
                 snackbarHost = {
                     SnackbarHost(snackbar) { data ->
@@ -265,8 +272,18 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                             },
                             themeMode = themeMode,
                             paletteId = paletteId,
+                            palettes = palettes,
                             onThemeModeChange = { themeMode = it },
-                            onPaletteChange = { paletteId = it }
+                            onPaletteChange = { paletteId = it },
+                            onCustomColorChange = { id, argb ->
+                                if (id == CUSTOM_PALETTE_1) custom1 = argb else custom2 = argb
+                                prefs.setCustomAccent(id, argb)
+                            },
+                            langChoice = langChoice,
+                            onLangChoiceChange = {
+                                langChoice = it
+                                prefs.appLang = it
+                            }
                         )
                     }
                 }

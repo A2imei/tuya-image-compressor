@@ -444,6 +444,29 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_PALETTE_ID, "classic") ?: "classic"
         set(v) = sp.edit().putString(KEY_PALETTE_ID, v).apply()
 
+    /**
+     * In-app language: [LANG_SYSTEM] follows the system, [LANG_ZH] and [LANG_EN]
+     * pin one table regardless of the system settings.
+     */
+    var appLang: String
+        get() = sp.getString(KEY_APP_LANG, LANG_SYSTEM) ?: LANG_SYSTEM
+        set(v) = sp.edit().putString(KEY_APP_LANG, v).apply()
+
+    /** Accent color of the first user colored palette, stored as ARGB. */
+    var custom1: Int
+        get() = sp.getInt(KEY_CUSTOM_1, DEFAULT_CUSTOM_1)
+        set(v) = sp.edit().putInt(KEY_CUSTOM_1, v).apply()
+
+    /** Accent color of the second user colored palette, stored as ARGB. */
+    var custom2: Int
+        get() = sp.getInt(KEY_CUSTOM_2, DEFAULT_CUSTOM_2)
+        set(v) = sp.edit().putInt(KEY_CUSTOM_2, v).apply()
+
+    /** Writes the accent of a customizable palette by its palette id. */
+    fun setCustomAccent(paletteId: String, argb: Int) {
+        if (paletteId == CUSTOM_PALETTE_1) custom1 = argb else custom2 = argb
+    }
+
     fun params(): Params =
         Params(
             engine = engine,
@@ -492,7 +515,7 @@ class Prefs(context: Context) {
 
     fun outDirFile(): File = File(outDir)
 
-    private companion object {
+    companion object {
         /** Format choice of this run; a killed process returns to WebP. */
         private var sessionFormat = 3
 
@@ -515,6 +538,18 @@ class Prefs(context: Context) {
         const val KEY_BAR_LABEL = "bar_label"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_PALETTE_ID = "palette"
+        const val KEY_APP_LANG = "app_lang"
+        const val KEY_CUSTOM_1 = "custom_accent_1"
+        const val KEY_CUSTOM_2 = "custom_accent_2"
+
+        /** Language choices: follow the system, or pin Chinese or English. */
+        const val LANG_SYSTEM = "system"
+        const val LANG_ZH = "zh"
+        const val LANG_EN = "en"
+
+        /** Factory accents of the two customizable palettes: amber and rose. */
+        const val DEFAULT_CUSTOM_1 = 0xFFB26A00.toInt()
+        const val DEFAULT_CUSTOM_2 = 0xFFB3355A.toInt()
         const val KEY_SUFFIX = "suffix_mode"
         const val KEY_OVERWRITE = "overwrite"
         const val KEY_KEEP_ORIGINAL_EXT = "keep_original_ext"
