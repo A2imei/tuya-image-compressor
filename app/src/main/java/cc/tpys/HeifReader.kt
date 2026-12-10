@@ -9,33 +9,33 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * HEIC / HEIF / AVIF 解码。
+ * HEIC, HEIF and AVIF decoding.
  *
- * 这两种格式没有编进核心库的解码器：libheif 要拖 libde265 与 C++ 工具链，
- * dav1d 要单独交叉编译，体积换不来收益。而系统解码是保证可用的
- * ——HEIF 自 Android 9、AVIF 自 Android 12（本项目 minSdk 31），
- * 所以解码放在这里，像素交给 Rust 编码，缩放与 ICC 回填仍在原生侧。
+ * These formats have no decoder inside the core library: libheif would drag in libde265 and a C++ toolchain,
+ * and dav1d needs its own cross build, all of which costs size for little gain. System decoding is guaranteed instead,
+ * with HEIF since Android 9 and AVIF since Android 12 while this project targets minSdk 31,
+ * so decoding happens here, the pixels go to the Rust encoder, and scaling and ICC restore stay on the native side.
  *
- * 顺带解决方向：ImageDecoder 会按 EXIF 转正，所以这里取到的像素已经是「摆正」的，
- * 下游不必再旋转，也不会重复转一次。
+ * Orientation comes for free: ImageDecoder applies the EXIF rotation, so the pixels here are already upright
+ * and downstream code neither rotates again nor rotates a second unnecessary time.
  */
 object HeifReader {
 
     class Decoded(
-        /** RGBA8888，行优先 */
+        /** RGBA8888, row major */
         val rgba: ByteArray,
         val w: Int,
         val h: Int,
-        /** 原图显示尺寸，可能大于上面两个值（解码时按目标尺寸降过采样） */
+        /** Display size of the source, which can exceed the two values above because decoding downsampled to the target size */
         val srcW: Int,
         val srcH: Int,
-        /** 容器 colr 盒里的 ICC；null 表示已转 sRGB 或本来没有 */
+        /** ICC from the container colr box; null means it was converted to sRGB or never existed */
         val icc: ByteArray?,
-        /** 容器里的 TIFF/EXIF（不含 "Exif\0\0" 前缀）；null 表示没有或结构不完整 */
+        /** TIFF EXIF from the container without the "Exif\0\0" prefix; null means missing or structurally incomplete */
         val exif: ByteArray? = null
     )
 
-    /** 解码后的像素上限：24MP 的 RGBA 是 96MB，再往上就该先缩再解 */
+    /** Pixel ceiling after decoding: a 24 MP RGBA image is 96 MB, and anything larger should be scaled before decoding */
     private const val MAX_DECODE_PIXELS = 24_000_000
 
     private val HEIF_BRANDS = setOf(
@@ -44,11 +44,11 @@ object HeifReader {
     )
 
     /**
-     * 只读文件头判断是不是 HEIF 家族（含 AVIF）。
+     * Reads only the header to decide whether this is the HEIF family, AVIF included.
      *
-     * 不能只看偏移 8 的主 brand：手机厂商（小米等）会把主 brand 写成自家标记，
-     * 真正的 heic/mif1 只出现在 compatible brands 里。这里把 ftyp 里所有 brand
-     * 都拿出来比对，任一命中就算，避免「明明能解却被当成未知格式」。
+     * The major brand at offset 8 is not enough, because vendors such as Xiaomi write their own marker there
+     * and the real heic or mif1 brand only appears among the compatible brands. So every brand in ftyp
+     * is compared and any match counts, which keeps a readable file from being treated as an unknown format.
      */
     fun matches(head: ByteArray): Boolean {
         if (head.size < 12) return false
@@ -57,9 +57,9 @@ object HeifReader {
         return brands.any { it in HEIF_BRANDS }
     }
 
-    /** ftyp 里的主 brand + 兼容 brand 列表；不是 ISOBMFF 时返回空。 */
+    /** Major brand plus compatible brands from ftyp, empty when the file is not ISOBMFF. */
     private fun ftypBrands(d: ByteArray): List<String> {
-        // ftyp 正常在偏移 4；个别非标文件前面垫了字节，前 32 字节内找一次
+        // ftyp normally sits at offset 4, but some non standard files carry a few leading bytes, so the first 32 bytes are searched
         var typeAt = -1
         val scan = minOf(d.size - 4, 32)
         for (i in 0..scan) {
@@ -74,7 +74,7 @@ object HeifReader {
         val start = typeAt - 4
         val size = u32(d, start)
         var end = if (size in 16..d.size.toLong()) (start + size).toInt() else d.size
-        // size 不可信时按兼容 brand 常见的 8 个兜个上限，别把整个文件当 brand 表
+        // Cap the brand table at the eight entries that compatible brands usually hold when size looks wrong, instead of reading the whole file
         if (end > start + 4 + 4 + 8 + 4 * 16) end = minOf(d.size, start + 4 + 4 + 8 + 4 * 16)
         val out = ArrayList<String>(6)
         out.add(String(d, typeAt + 4, 4, Charsets.US_ASCII))
@@ -88,16 +88,16 @@ object HeifReader {
     }
 
     /**
-     * 解码成 RGBA。失败直接抛异常，由调用方记一条「解码失败」。
+     * Decodes to RGBA. Failures throw so the caller can record a decode failure.
      *
-     * 像素尺寸在解码时就按目标尺寸降采样（`setTargetSize`）：
-     * 12MP 全解是 48MB，而多数人只要 1280/1920 宽，先缩再解能省掉九成内存。
+     * Pixels are downsampled to the target size while decoding through setTargetSize:
+     * a full 12 MP decode is 48 MB while most users need a 1280 or 1920 width, so scaling first saves about ninety percent of the memory.
      */
     fun decode(bytes: ByteArray, p: Params): Decoded {
-        // ICC 先取：取不到就必须让系统做色彩转换，否则 P3 数值会被当 sRGB 显示
+        // Read the ICC first, because without it the system must do the color conversion or P3 values would be shown as sRGB
         val icc = findIcc(bytes)
         val exif = exifTiff(bytes)
-        if (exif == null && p.keepExif) AppLog.d("HEIF", "未取到 EXIF（${bytes.size} B）")
+    if (exif == null && p.keepExif) AppLog.d("HEIF", "no EXIF found (${bytes.size} B)")
         val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
 
         var srcW = 0
@@ -105,14 +105,14 @@ object HeifReader {
         val decoded: Bitmap = try {
             ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                // 默认是预乘 alpha，直接导出半透明边缘会发黑；这里要直通数据
+                // Alpha is premultiplied by default and exporting that directly darkens translucent edges, so raw data is required here
                 decoder.setUnpremultipliedRequired(true)
                 if (icc == null) {
                     decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
                 }
                 srcW = info.size.width
                 srcH = info.size.height
-                // 短边 / 百分比只有拿到真实尺寸才算得出，这一步必须在解码回调里做
+                // The short edge and percent modes need the real size, so this step must run inside the decode callback
                 val s = scaleFor(srcW, srcH, p.resolve(srcW, srcH))
                 if (s < 1.0) {
                     decoder.setTargetSize(
@@ -122,13 +122,13 @@ object HeifReader {
                 }
             }
         } catch (e: Throwable) {
-            // 非标容器（部分厂商导出、带私有 item 的 HEIC）ImageDecoder 会直接拒收。
-            // BitmapFactory 是另一条解码路径，能救回来的就救；救不回来抛原异常，
-            // 让调用方按「解码失败」记一条，而不是在这层吞掉原因。
+            // ImageDecoder rejects non standard containers, such as some vendor exports and HEIC files with private items.
+            // BitmapFactory is a second decode path that can rescue some of them, and when it cannot the original exception
+            // is rethrown so the caller records a decode failure instead of the reason being swallowed here.
             decodeFallback(bytes, p) ?: throw e
         }
 
-        // 兜底路径拿不到 info.size，用解出来的像素尺寸顶上
+        // The fallback path has no info.size, so the decoded pixel size stands in
         if (srcW <= 0 || srcH <= 0) {
             srcW = decoded.width
             srcH = decoded.height
@@ -136,7 +136,7 @@ object HeifReader {
 
         val bmp = if (decoded.config == Bitmap.Config.ARGB_8888) decoded
         else decoded.copy(Bitmap.Config.ARGB_8888, false)
-            ?: throw IllegalStateException("像素格式转换失败")
+        ?: throw NoteException(Note.of(NoteKey.ProcessError, "pixel format conversion failed"))
 
         val buf = ByteBuffer.allocate(bmp.byteCount)
         bmp.copyPixelsToBuffer(buf)
@@ -149,10 +149,10 @@ object HeifReader {
     }
 
     /**
-     * 兜底解码：ImageDecoder 拒绝时换 BitmapFactory。
+     * Fallback decoding that switches to BitmapFactory when ImageDecoder refuses.
      *
-     * 不走容器里的私有 item，只按主图像解码——正是我们想要的主像素。
-     * BitmapFactory 不处理 HEIF 的 irot/imir，方向以解码器给的原样为准。
+     * It ignores private items in the container and decodes the primary image, which is exactly the main pixels wanted.
+     * BitmapFactory does not apply HEIF irot or imir, so the orientation stays as the decoder returns it.
      */
     private fun decodeFallback(bytes: ByteArray, p: Params): Bitmap? {
         val raw = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
@@ -167,7 +167,7 @@ object HeifReader {
         return scaled
     }
 
-    /** 缩放系数：先按最大宽高，再按像素闸门兜一次 */
+    /** Scale factor: first by the max width and height, then checked once more against the pixel ceiling */
     private fun scaleFor(w: Int, h: Int, p: Params): Double {        if (w <= 0 || h <= 0) return 1.0
         var s = 1.0
         if (p.maxW > 0 && w > p.maxW) s = p.maxW.toDouble() / w
@@ -177,20 +177,20 @@ object HeifReader {
         return s
     }
 
-    // ------------------------------------------------------------ ICC 提取
+    // ------------------------------------------------------------ ICC extraction
 
     /**
-     * 从 HEIF 容器里取 ICC：`meta → iprp → ipco → colr(prof|rICC)`。
+     * Reads the ICC from the HEIF container through meta, iprp, ipco and colr with prof or rICC.
      *
-     * Apple 的照片用 `prof` 存整份 ICC（Display P3 约 536B），这里是「只搬不转」
-     * 策略的前提——拿到它，输出文件才能声明正确的色彩空间。
-     * AVIF 多数只写 `nclx`（原色坐标，不是 ICC），这种取不到，交给系统转 sRGB。
+     * Apple photos store the whole ICC in prof, about 536 bytes for Display P3, which is the premise of the copy without convert
+     * strategy here, since only with it can the output declare the right color space.
+     * Most AVIF files only write nclx with primaries rather than an ICC, which is not available here and goes to the system sRGB conversion.
      */
     private fun findIcc(d: ByteArray): ByteArray? {
         var found: ByteArray? = null
         boxes(d, 0, d.size) { type, start, end ->
             if (found == null && type == "meta") {
-                // meta 是 FullBox，前 4 字节是 version + flags
+                // meta is a FullBox, so the first four bytes are version and flags
                 var iprp: IntArray? = null
                 boxes(d, start + 4, end) { t, s, e ->
                     if (t == "iprp") iprp = intArrayOf(s, e)
@@ -213,20 +213,20 @@ object HeifReader {
     }
 
     /**
-     * 读 AVIF 的编码位深（8 / 10 / 12），0 表示读不到或不是 AVIF。
+     * Reads the AVIF coded bit depth, 8, 10 or 12, and returns 0 when unavailable or not AVIF.
      *
-     * 系统 ImageDecoder 只保证 8-bit AVIF；10/12-bit 在多数机型上底层
-     * HeifDecoderImpl 取不到 AV1 帧（videoFrame is nullptr → getPixels failed）。
-     * 与其等解码失败抛底层英文，不如提前按位深挡下来给明确提示。
+     * The system ImageDecoder only guarantees 8 bit AVIF, while 10 and 12 bit fail on most devices because the underlying
+     * HeifDecoderImpl cannot get an AV1 frame and getPixels fails.
+     * Rather than waiting for a low level English failure, the bit depth is checked up front for a clear message.
      *
-     * 走和 ICC 相同的路径 meta → iprp → ipco，优先读 av1C
-     * （AV1CodecConfigurationRecord：byte1 高 3 位 seq_profile、byte2 的
-     * high_bitdepth/twelve_bit 位），其次读 pixi（每通道位数）。读不到返回 0
-     * ——不猜、不拦，让解码自己试（保守，避免误杀能正常解的 8-bit 文件）。
+     * It follows the same meta, iprp, ipco path as the ICC and prefers av1C
+     * (AV1CodecConfigurationRecord: the top three bits of byte1 are seq_profile and byte2 holds
+     * high_bitdepth and twelve_bit), then falls back to pixi with the bits per channel. A return of 0
+     * means unknown, which neither guesses nor blocks so decoding still gets its chance and readable 8 bit files are never rejected.
      */
     fun avifBitDepth(d: ByteArray): Int {
-        // 品牌门控：只对 AVIF 家族生效。HEIC 的 10-bit(HEVC Main10) 系统能解，
-        // 而它的 pixi 盒同样会写 10，不拦品牌会误杀能正常处理的 HEIC。
+        // Brand gate: only the AVIF family is affected. HEIC Main10 is decodable by the system,
+        // and its pixi box also reports 10, so gating on bit depth alone would reject HEIC files that work fine.
         if (d.size < 12) return 0
         val brand = String(d, 8, 4, Charsets.US_ASCII)
         if (brand != "avif" && brand != "avis") return 0
@@ -266,22 +266,22 @@ object HeifReader {
         return depth
     }
 
-    // ------------------------------------------------------------ EXIF 提取
+    // ------------------------------------------------------------ EXIF extraction
 
     /**
-     * 取 HEIF 里的 EXIF（TIFF 结构，不含 "Exif\0\0" 前缀）。
+     * Reads EXIF from HEIF as a TIFF structure without the "Exif\0\0" prefix.
      *
-     * 容器里的 Exif item 有两种常见写法：Apple 是「4 字节 TIFF 偏移 + TIFF」，
-     * 部分安卓机直接是「Exif\0\0 + TIFF」；两种都能靠找 "Exif\0\0" 命中。
-     * 命中后按 TIFF 的 IFD 链量出真实长度 —— 只靠猜长度会把后面的 box 一起搬走，
-     * 生成一张带垃圾数据的 EXIF，比不保留更糟，所以结构不完整就返回 null。
+     * The Exif item is written in two common ways: Apple uses a four byte TIFF offset followed by TIFF,
+     * while some Android phones write "Exif\0\0" followed by TIFF, and both are found by searching for "Exif\0\0".
+     * Once found, the real length is measured through the TIFF IFD chain, because guessing would copy following boxes
+     * into an EXIF block full of garbage, which is worse than keeping nothing, so an incomplete structure returns null.
      */
     fun exifTiff(bytes: ByteArray): ByteArray? {
         val marker = "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII)
-        // 「Exif」这个词在容器里出现两次：meta 的 iinf 里是 item_type 字符串（后面是 box 数据），
-        // 真正的 EXIF 数据块在 mdat 里（meta 之后或文件尾部）。所以命中后必须验 TIFF 头再收，
-        // 不是就继续往后找 —— 第一版只认第一次命中，结果每次都拿到 item_type 那一段，
-        // 校验不过直接返回 null，等于「EXIF 一条都取不到」。
+        // The word Exif appears twice in a container: once as the item_type string in the meta iinf box with box data after it,
+        // and once as the real EXIF payload inside mdat, after meta or at the end of the file. So every hit is validated
+        // against a TIFF header and the search continues otherwise. The first version took the first hit, always got the
+        // item_type string, failed validation and returned null, which meant no EXIF at all.
         val head = arrayOf(0, minOf(bytes.size, 2 * 1024 * 1024))
         val tail = arrayOf(maxOf(0, bytes.size - 2 * 1024 * 1024), bytes.size)
         for ((from, to) in listOf(head, tail)) {
@@ -303,7 +303,7 @@ object HeifReader {
         return null
     }
 
-    /** "II*\0" 或 "MM\0*"：只有这种开头才是可解析的 TIFF。 */
+    /** "II*\0" or "MM\0*", the only headers of a parsable TIFF. */
     private fun isTiffHead(d: ByteArray, at: Int): Boolean {
         if (at + 8 > d.size) return false
         val le = d[at] == 'I'.code.toByte() && d[at + 1] == 'I'.code.toByte()
@@ -318,7 +318,7 @@ object HeifReader {
         return true
     }
 
-    /** 按 TIFF 结构量出这段 EXIF 的真实长度（含 8 字节头）；结构不完整返回 null。 */
+    /** Measures the real length of this EXIF block through the TIFF structure including the eight byte header, and returns null when incomplete. */
     private fun tiffExtent(d: ByteArray, base: Int): Int? {
         if (base + 8 > d.size) return null
         val le = when {
@@ -364,7 +364,7 @@ object HeifReader {
                     val ve = (vo + size).toInt()
                     if (ve > maxEnd) maxEnd = ve
                 }
-                // 子 IFD：ExifIFD / GPS / Interop
+                // Child IFDs: ExifIFD, GPS and Interop
                 if (tag == 0x8769 || tag == 0x8825 || tag == 0xA005) {
                     val vo = if (le) u32le(d, e + 8) else u32(d, e + 8).toInt()
                     if (vo > 0) queue.add(vo)
@@ -385,7 +385,7 @@ object HeifReader {
         (d[i].toInt() and 0xFF) or ((d[i + 1].toInt() and 0xFF) shl 8) or
             ((d[i + 2].toInt() and 0xFF) shl 16) or ((d[i + 3].toInt() and 0xFF) shl 24)
 
-    /** 遍历 [start, end) 内的 ISOBMFF box，回调给出类型与负载区间 */
+    /** Walks the ISOBMFF boxes inside [start, end) and reports the type and payload range */
     private inline fun boxes(
         d: ByteArray,
         start: Int,

@@ -9,13 +9,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 /**
- * 主题模式：0 跟随系统 / 1 浅色 / 2 深色。与 CC 工具箱一致。
+ * Theme mode: 0 follows the system, 1 is light and 2 is dark. Matches CC Toolbox.
  */
 const val THEME_SYSTEM = 0
 const val THEME_LIGHT = 1
 const val THEME_DARK = 2
 
-/** 把主题模式换算成当前是否深色 */
+/** Converts the theme mode into whether the current theme is dark */
 fun isDarkTheme(themeMode: Int, systemDark: Boolean): Boolean = when (themeMode) {
     THEME_LIGHT -> false
     THEME_DARK -> true
@@ -23,8 +23,8 @@ fun isDarkTheme(themeMode: Int, systemDark: Boolean): Boolean = when (themeMode)
 }
 
 /**
- * 图压主题入口。深色与否 + 色板共同决定 ColorScheme；
- * 同时按明暗设置状态栏/导航栏图标颜色，避免浅底白图标看不见。
+ * Theme entry of Tuya. Dark or light plus the palette decide the ColorScheme,
+ * and the status and navigation bar icon colors follow the mode so white icons stay visible on light backgrounds.
  */
 @Composable
 fun TuyaTheme(

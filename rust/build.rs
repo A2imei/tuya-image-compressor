@@ -1,19 +1,19 @@
-//! 编译期生成版本清单。
+//! Generates the version manifest at compile time.
 //!
-//! 版本来自实际参与编译的 Cargo.lock，日期来自构建时刻；
-//! 二者烘进 so，运行时经 nativeLibs() 读出，保证「关于」弹窗显示的就是
-//! 这个 APK 里真正编进去的东西，而不是另写一份会过时的常量。
+//! Versions come from the Cargo.lock actually used for this build and the date from the build
+//! moment. Both are baked into the .so and read back by nativeLibs(), so the About dialog
+//! reports what really went into this APK instead of a constant that goes stale.
 
 use std::env;
 use std::fs;
 use std::process::Command;
 
 fn main() {
-    // Cargo.lock 变化就重跑，确保版本清单跟着依赖升级走
+    // Re-run whenever Cargo.lock changes so the manifest follows dependency upgrades
     println!("cargo:rerun-if-changed=Cargo.lock");
 
-    // 构建日期：优先 SOURCE_DATE_EPOCH（可复现构建），否则取系统 UTC 时间。
-    // build.rs 跑在主机上，date 一定存在；失败也不让构建挂掉，回退成 unknown。
+    // Build date: SOURCE_DATE_EPOCH first (reproducible builds), else system UTC time.
+    // build.rs runs on the host where date exists; failures fall back to unknown, never break.
     let date = if let Ok(epoch) = env::var("SOURCE_DATE_EPOCH") {
         Command::new("date")
             .args(["-u", "-d", &format!("@{}", epoch), "+%Y-%m-%d %H:%M UTC"])
@@ -33,8 +33,8 @@ fn main() {
     };
     println!("cargo:rustc-env=TUYA_BUILD_DATE={}", date);
 
-    // 从 Cargo.lock 提取关注 crate 的精确版本。
-    // lock 里 name 与紧随其后的 version 成对出现，逐行扫描即可，无需 toml 依赖。
+    // Extracts exact versions of the crates we care about from Cargo.lock.
+    // name and its version appear as adjacent pairs, so a line scan avoids a toml dependency.
     let lock = fs::read_to_string("Cargo.lock").unwrap_or_default();
     let keys = [
         "jni",

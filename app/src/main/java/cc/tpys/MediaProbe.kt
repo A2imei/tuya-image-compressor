@@ -5,30 +5,30 @@ import android.net.Uri
 import java.io.File
 
 /**
- * 只读文件头判断「这张图能不能压、压了会不会出问题」。
+ * Decides from the file header alone whether an image can be compressed and whether compressing it breaks something.
  *
- * 只做一件事：识别动图（GIF / 动态 WebP / APNG / AVIF 序列）——
- * 解码只取第一帧，压完动画就没了。
+ * It only does one job: detect animated images such as GIF, animated WebP, APNG and AVIF sequences,
+ * because decoding keeps only the first frame and the animation is gone after a run.
  *
- * HEIF/HEIC/AVIF 静态图自 Android 9 / 12 起由系统保证解码，
- * 已不再是「不支持的格式」，这里放行，交给 HeifReader 解码。
+ * Static HEIF, HEIC and AVIF images have been guaranteed to decode since Android 9 and 12,
+ * so they are no longer unsupported here and are passed to HeifReader.
  *
- * 判断基于容器结构而不是扩展名：改名后的文件和扩展名不符的情况很常见，
- * 而读前 64KB 足够覆盖这几种格式的头部。
+ * The decision is based on container structure instead of the extension, because renamed files rarely match their extension,
+ * and reading the first 64 KB covers the header of all these formats.
  */
 object MediaProbe {
 
     enum class Kind { Normal, Animated }
 
     /**
-     * 一次文件头扫描能拿到的全部结论。
+     * Everything one header scan can conclude.
      *
-     * [ultraHdr] 单列出来是因为它和动图不一样：动图重编码会「少帧」，
-     * Ultra HDR 重编码是「整个 HDR 层没了」，在 HDR 屏上是塌成平光的破坏。
+     * [ultraHdr] is separate because it differs from animation: re-encoding an animation loses frames,
+     * while re-encoding Ultra HDR loses the whole HDR layer, which flattens the image on an HDR display.
      */
     data class Info(val kind: Kind, val ultraHdr: Boolean = false)
 
-    /** 读文件头 64KB；读不到就当正常，交给核心库去报错 */
+    /** Reads the first 64 KB, and treats a failed read as normal so the core library reports the real error */
     private const val HEAD_BYTES = 64 * 1024
 
     fun inspect(path: String): Info = runCatching {
@@ -55,7 +55,7 @@ object MediaProbe {
     private fun sniff(d: ByteArray): Kind {
         if (d.size < 16) return Kind.Normal
         return when {
-            // ISO BMFF：ftyp 后面跟品牌
+            // ISO BMFF: ftyp followed by the brand
             d[4] == 'f'.code.toByte() && d[5] == 't'.code.toByte() &&
                 d[6] == 'y'.code.toByte() && d[7] == 'p'.code.toByte() -> brand(d)
             startsWith(d, "GIF8") -> if (gifFrames(d) > 1) Kind.Animated else Kind.Normal
@@ -76,22 +76,22 @@ object MediaProbe {
         d.size > 8 && d[1] == 'P'.code.toByte() && d[2] == 'N'.code.toByte() &&
             d[3] == 'G'.code.toByte()
 
-    /** ftyp 品牌决定这是不是 HEIF/AVIF 家族。静态图放行，序列（avis）按动图处理 */
+    /** The ftyp brand decides whether this belongs to the HEIF or AVIF family. Static images pass, sequences such as avis count as animated */
     private fun brand(d: ByteArray): Kind {
         if (d.size < 12) return Kind.Normal
         return if (String(d, 8, 4, Charsets.US_ASCII) == "avis") Kind.Animated else Kind.Normal
     }
 
-    /** APNG 的 acTL 块出现在 IDAT 之前 */
+    /** The acTL chunk of APNG appears before IDAT */
     private fun pngAnimated(d: ByteArray): Boolean = findAscii(d, "acTL")
 
     /**
-     * Ultra HDR / HDR gainmap：Android 14 起相机默认输出的 JPEG 格式。
+     * Ultra HDR and HDR gain maps, the JPEG format cameras output by default since Android 14.
      *
-     * 主图仍是普通 SDR，真正的 HDR 信息在 APP2 段的增益图里，靠这四个标记之一声明：
-     * Google 用 XMP 的 hdrgm 版本号、GContainer 目录或 ISO 21496 的 URN；
-     * Apple 的 gainmap JPEG 走 HDRGainMap 命名空间。只认标记不做解析——
-     * 检测到就不动它，比解析错要好。
+     * The base image is plain SDR and the real HDR data sits in a gain map inside an APP2 segment, declared by one of four markers:
+     * Google uses the XMP hdrgm version, a GContainer directory or the ISO 21496 URN,
+     * while Apple gain map JPEGs use the HDRGainMap namespace. Markers are matched without parsing,
+     * because skipping a detected file is better than misparsing it.
      */
     private fun ultraHdr(d: ByteArray): Boolean =
         findAscii(d, "hdrgm:Version") ||
@@ -109,10 +109,10 @@ object MediaProbe {
     }
 
     /**
-     * 数 GIF 的图像块数量。
+     * Counts the image blocks of a GIF.
      *
-     * 只要数到 2 个就够判定动图，不必解析完整文件——大 GIF 几百帧，
-     * 全扫一遍纯属浪费。子块链按 GIF89a 规范跳（每块首字节是长度）。
+     * Two blocks are enough to call it animated, and the whole file need not be parsed since large GIFs hold hundreds of frames
+     * and a full pass would be pure waste. Sub block chains are skipped per GIF89a, where the first byte of each block is its length.
      */
     private fun gifFrames(d: ByteArray): Int {
         var i = 6
@@ -125,18 +125,18 @@ object MediaProbe {
         while (i < d.size) {
             when (d[i].toInt() and 0xFF) {
                 0x3B -> return frames // trailer
-                0x21 -> { // 扩展块：标签 1 字节 + 子块链
+               0x21 -> { // Extension block: one byte label plus a sub block chain
                     i += 2
                     i = skipSubBlocks(d, i)
                 }
-                0x2C -> { // 图像描述符
+               0x2C -> { // Image descriptor
                     frames++
                     if (frames > 1) return frames
                     if (i + 10 > d.size) return frames
                     val pk = d[i + 9].toInt() and 0xFF
                     i += 10
                     if (pk and 0x80 != 0) i += 3 * (1 shl ((pk and 0x07) + 1))
-                    i += 1 // LZW 最小码长
+                    i += 1 // LZW minimum code size
                     i = skipSubBlocks(d, i)
                 }
                 else -> return frames.coerceAtLeast(1)

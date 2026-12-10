@@ -1,24 +1,24 @@
 package cc.tpys
 
 /**
- * JPEG 的轻量体检：只看「有没有原厂私有段 / 附加数据」。
+ * Lightweight JPEG check that only looks for vendor private segments or trailing data.
  *
- * 手机相册的可逆编辑（小米的「覆盖原图可回退」等）把编辑记录塞进私有 APP 段，
- * 或在 EOI 之后追加一份原始数据。这类数据只有原厂软件能解释：
- * 通用解码器拿到的是已经拼好的主像素，重新编码时私有段会被丢掉——**这是对的**，
- * 但也意味着「相册里还能反悔」的原图，转换之后就不能了。
+ * Reversible gallery editing on phones, such as the Xiaomi overwrite with rollback, stores edit records in private APP segments
+ * or appends a copy of the original data after EOI. Only vendor software understands that data:
+ * a generic decoder sees the already merged main pixels and re-encoding drops the private segments, which is correct
+ * but also means an original that could still be undone in the gallery cannot be after conversion.
  *
- * 这里只负责识别并给一句提示，不改解码、不搬这些段：
- * 搬一段本机解析不了的私有数据，比不搬更容易出问题。
+ * This file only detects and reports, never changes decoding and never copies those segments:
+ * moving private data that cannot be parsed locally is riskier than leaving it behind.
  */
 object JpegInfo {
 
     data class Flags(
-        /** 不认识或不属于通用规范的 APP 段数量 */
+        /** Number of APP segments that are unknown or outside the common specification */
         val privateAppSegments: Int,
-        /** EOI 之后还剩多少字节（追加数据/多图），正常应为 0 */
+        /** Bytes left after EOI for trailing data or extra images, normally zero */
         val trailingBytes: Int,
-        /** 文件里出现了厂商标记（小米/MIUI 等） */
+        /** A vendor marker was found in the file, for example Xiaomi or MIUI */
         val vendorTag: Boolean
     ) {
         val hasExtras: Boolean
@@ -39,7 +39,7 @@ object JpegInfo {
                 eoi = i
                 break
             }
-            if (m == 0xDA) break // 到 SOS，后面是熵编码数据
+            if (m == 0xDA) break // SOS reached, entropy coded data follows
             if (m == 0x01 || m in 0xD0..0xD7) {
                 i += 2
                 continue
@@ -50,7 +50,7 @@ object JpegInfo {
             i += 2 + len
         }
 
-        // EOI 之后的附加数据：从尾部找最后一个 FFD9
+        // Trailing data after EOI: find the last FFD9 from the end
         if (eoi < 0) {
             var k = d.size - 2
             while (k >= 2) {
@@ -66,9 +66,9 @@ object JpegInfo {
         return Flags(priv, trailing, hasVendorTag(d))
     }
 
-    /** 通用规范里的 APP 段签名；命中就不算私有。 */
+    /** Signatures of APP segments in the common specification, any match means the segment is not private. */
     private fun knownApp(d: ByteArray, from: Int, to: Int): Boolean {
-        if (to - from < 4) return true // 太短，不当私有段计较
+        if (to - from < 4) return true // Too short to count as private
         val sig = String(d, from, minOf(14, to - from), Charsets.ISO_8859_1)
         return when {
             sig.startsWith("JFIF") -> true
@@ -84,7 +84,7 @@ object JpegInfo {
         }
     }
 
-    /** 只扫前 1MB：厂商标记都写在头部，没必要为一张大图翻全文件，也不建大字符串。 */
+    /** Scans only the first 1 MB, since vendor markers live in the header, so a large image needs no full pass and no big strings. */
     private fun hasVendorTag(d: ByteArray): Boolean {
         val limit = minOf(d.size, 1 shl 20)
         return asciiContainsCi(d, 0, limit, "xiaomi") ||

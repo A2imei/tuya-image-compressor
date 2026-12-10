@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 不声明 INTERNET：系统层面禁止任何网络访问 -->
-    <!-- 自用，全盘文件访问：直接读写任意目录，无需 MediaStore/SAF 中转 -->
+    <!-- No INTERNET permission is declared: network access is blocked at the system level -->
+    <!-- Personal use with full storage access: read and write any folder directly, no MediaStore or SAF relay -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
-    <!-- 压缩期间的前台服务保活 -->
+    <!-- Foreground service that keeps a run alive -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- 引导用户把本应用加入电池优化白名单，否则长任务可能被系统掐断 -->
+    <!-- Lets the user add this app to the battery optimization whitelist, otherwise long runs can be killed -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
@@ -18,6 +18,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Tuya">
 
@@ -37,7 +38,7 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- 「压缩后打开」用：Android 7 起 file:// 不能再直接交给图库 -->
+        <!-- Used by the open after compressing action: file URLs cannot be handed to the gallery since Android 7 -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

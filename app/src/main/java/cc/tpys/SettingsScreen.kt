@@ -70,11 +70,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val SUFFIX_OPTIONS = listOf(
-    0 to "源文件名",
-    1 to "随机字符",
-    2 to "日期时间",
-    3 to "模板"
+private fun suffixOptions(s: Strings): List<Pair<Int, String>> = listOf(
+    0 to s.namingSrcOriginal,
+    1 to s.namingSrcRandom,
+    2 to s.namingSrcTime,
+    3 to s.namingSrcTemplate
 )
 
 @Composable
@@ -91,6 +91,7 @@ fun SettingsScreen(
     onThemeModeChange: (Int) -> Unit,
     onPaletteChange: (String) -> Unit
 ) {
+    val s = LocalStrings.current
     val context = LocalContext.current
 
     var keepAlive by remember { mutableStateOf(prefs.keepAlive) }
@@ -125,17 +126,17 @@ fun SettingsScreen(
     var batteryFree by remember { mutableStateOf(Storage.isIgnoringBatteryOptimizations(context)) }
     var showDirDialog by remember { mutableStateOf(false) }
     var outPath by remember { mutableStateOf(prefs.outDir) }
-    // 非空表示已经统计完、等用户确认清空
+    // Non null means the size scan finished and the clear confirmation is pending
     var pendingClear by remember { mutableStateOf<Storage.DirStat?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    // 「关于」区两个点击弹窗：应用版本明细 / 核心库全部依赖版本与构建日期
+    // Two dialogs in the About section: app version details, and every dependency version of the core library with build dates
     var showAbout by remember { mutableStateOf(false) }
     var showLibs by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
     var logText by remember { mutableStateOf("") }
     var logToast by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    // 导出日志：用系统「保存到文件」，不需要任何存储权限，用户自己选位置
+    // Log export: the system save to file picker needs no storage permission and lets the user pick the location
     val logExport = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
@@ -143,10 +144,10 @@ fun SettingsScreen(
         scope.launch(Dispatchers.IO) {
             val ok = runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(AppLog.read().toByteArray(Charsets.UTF_8))
-                } ?: error("无法打开目标文件")
+                    out.write(AppLog.read(s).toByteArray(Charsets.UTF_8))
+                } ?: error(s.errOpenTarget)
             }.isSuccess
-            logToast = if (ok) "日志已导出" else "导出失败，请重试"
+            logToast = if (ok) s.logExported else s.exportFailed
         }
     }
 
@@ -155,8 +156,8 @@ fun SettingsScreen(
         selectedLabelColor = MaterialTheme.colorScheme.primary
     )
 
-    // 达到 4 项的分类收进二级整页；主设置页只留入口，避免一屏堆太长。
-    // 二级页共用一条滚动条；记住从主页进入时的位置，返回时恢复。
+    // Categories with four or more items move into a full second level page; the main page only keeps the entry to stay short
+    // Second level pages share one scroll state; the position from the main page is remembered and restored on return
     var pageStack by remember { mutableStateOf<List<String>>(emptyList()) }
     val scrollMemory = remember { mutableMapOf<String, Int>() }
     var pendingScroll by remember { mutableStateOf<Int?>(null) }
@@ -171,7 +172,7 @@ fun SettingsScreen(
         pageStack = pageStack.dropLast(1)
         pendingScroll = scrollMemory[pageStack.lastOrNull() ?: "root"] ?: 0
     }
-    // 页面内容换完、量到新的 maxValue 后再恢复，避免被旧页面的滚动上限夹住。
+    // Restore only after the new content is laid out and the new maxValue is measured, so the old scroll limit does not clamp it
     LaunchedEffect(pageStack) {
         val target = pendingScroll ?: return@LaunchedEffect
         withFrameNanos { }
@@ -182,8 +183,8 @@ fun SettingsScreen(
 
     val listSection: @Composable () -> Unit = {
         SwitchRow(
-            title = "显示缩略图",
-            desc = "关闭后每行不再解码图片，列表更紧凑、更省内存",
+            title = s.setThumbTitle,
+            desc = s.setThumbDesc,
             checked = showThumb
         ) {
             showThumb = it
@@ -191,8 +192,8 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "显示尺寸与格式",
-            desc = "列表副标题加「4000×3000 · JPG」，一眼看出值不值得压",
+            title = s.setDimTitle,
+            desc = s.setDimDesc,
             checked = showMeta
         ) {
             showMeta = it
@@ -200,13 +201,13 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "点击预览",
-            desc = "点击列表项全屏查看原图",
+            title = s.setTapPreviewTitle,
+            desc = s.setTapPreviewDesc,
             checked = tapPreview
         ) {
             tapPreview = it
             prefs.tapPreview = it
-            // 联动：关掉预览后「左右对比」成了死开关，自动一并关闭并置灰
+            // Coupled: once the preview is off the comparison switch is dead, so it is turned off and disabled as well
             if (!it && comparePreview) {
                 comparePreview = false
                 prefs.comparePreview = false
@@ -214,11 +215,11 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "预览对比",
+            title = s.setCompareTitle,
             desc = if (tapPreview) {
-                "已压缩的图，预览时左右拖动对比原图与输出"
+                s.setCompareDescOn
             } else {
-                "需先开启「点击预览」"
+                s.setCompareDescOff
             },
             checked = comparePreview,
             enabled = tapPreview
@@ -228,8 +229,8 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "长按多选删除",
-            desc = "长按列表项进入多选，勾选后从顶栏删除",
+            title = s.setLongPressTitle,
+            desc = s.setLongPressDesc,
             checked = multiSelect
         ) {
             multiSelect = it
@@ -237,11 +238,11 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "单张处理进度",
+            title = s.setProgressTitle,
             desc = if (parallel) {
-                "多路并行时该功能自动停用；串行或关掉并行后，单张超 3 秒才显示进度条"
+                s.setProgressDescOn
             } else {
-                "单张超过 3 秒才显示进度条与耗时，快图不闪"
+                s.setProgressDescOff
             },
             checked = itemProgress
         ) {
@@ -252,21 +253,21 @@ fun SettingsScreen(
     val webpSection: @Composable () -> Unit = {
         Text(
             when (webpMode) {
-                2 -> "无损：像素完全一致，适合截图/图标；照片体积会明显变大，质量与体积上限失效"
-                1 -> "近无损：画面几乎一致、比无损小得多，适合截图/文字；仍吃质量与体积上限"
-                3 -> "自动：逐张判别内容，截图/文字走近无损、照片走有损；体积异常时自动回退有损。" +
-                    "质量仍作为有损档的基准；注意 sharp_yuv 只在判成有损的照片上生效，截图/插图走近无损时会被忽略"
-                else -> "有损：按质量压缩，适合照片；下面可调质量与体积上限"
+                2 -> s.webpLosslessDesc
+                1 -> s.webpNearLosslessDesc
+                3 -> s.webpAutoDescA +
+                    s.webpAutoDescB
+                else -> s.webpLossyDesc
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
         )
-        // 与主页共用同一套按钮：点哪儿都写回 prefs.webpMode，两处即时同步
+        // Shares the same buttons as the home tab: any tap writes prefs.webpMode and both places stay in sync
         WebpModeChips(selected = webpMode, onSelect = { m ->
             webpMode = m
             prefs.webpMode = m
-            // 自动档已内置内容判别，「智能格式建议」的手动提示成为死开关，自动关闭
+            // Auto mode already judges content, so the manual hint from smart format hint becomes dead and is turned off
             if (m == 3 && smartSuggest) {
                 smartSuggest = false
                 prefs.smartSuggest = false
@@ -274,7 +275,7 @@ fun SettingsScreen(
         }, modifier = Modifier.padding(top = 8.dp))
 
         Text(
-            "编码力度（method）",
+            s.webpMethodLabel,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(top = 8.dp)
         )
@@ -285,7 +286,7 @@ fun SettingsScreen(
             FilterChip(
                 selected = webpMethod == 4,
                 onClick = { webpMethod = 4; prefs.webpMethod = 4 },
-                label = { Text("m4 均衡") },
+                label = { Text(s.webpM4) },
                 colors = chipColors
             )
             FilterChip(
@@ -293,33 +294,33 @@ fun SettingsScreen(
                 onClick = {
                     webpMethod = 6
                     prefs.webpMethod = 6
-                    Toast.makeText(context, "m6：实测慢约 7 倍，体积只再小约 4%；批量不建议", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, s.webpM6Toast, Toast.LENGTH_LONG).show()
                 },
-                label = { Text("m6 强力") },
+                label = { Text(s.webpM6) },
                 colors = chipColors
             )
         }
         Text(
-            "实测（38 张约 1 MP 的 PNG，四路并行，q80）：m4 用 2.8 秒 / 5.3 MB，m6 用 19.4 秒 / 5.1 MB" +
-                "——慢 7 倍，体积只小 4%。并行提速靠多核算力，m6 每张已把 CPU 吃满，" +
-                "四路并行几乎帮不上忙，所以差距被放大到 7 倍。m6 只适合少量大图慢慢压。",
+            s.webpMethodStatsA +
+                s.webpMethodStatsB +
+                s.webpMethodStatsC,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
         )
 
         SwitchRow(
-            title = "锐利色彩转换（sharp_yuv）",
+            title = s.sharpYuvTitle,
             desc = if (webpMode == 0) {
-                "改进彩色图的 RGB→YUV 色度转换，彩色文字/细线等边缘更干净；正文照片提升很小、" +
-                    "体积略增、编码变慢约一倍。纯黑白/灰度图没有色度信息，开关输出完全相同（正常现象）。" +
-                    "仅「有损」档生效"
+                s.sharpYuvDescA +
+                    s.sharpYuvDescB +
+                    s.sharpYuvOnlyLossy
             } else if (webpMode == 3) {
-                "自动档逐张判别：彩色照片判为有损时生效；截图/图形判为近无损、或纯灰度图时会被忽略，" +
-                    "输出与关闭完全相同"
+                s.sharpYuvAutoA +
+                    s.sharpYuvAutoB
             } else {
-                "⚠ 当前「${if (webpMode == 1) "近无损" else "无损"}」档 libwebp 不走有损色度转换，" +
-                    "sharp_yuv 不生效，输出与关闭完全相同。要用它请切到「有损·质量」"
+                s.sharpYuvWarnBlocked(if (webpMode == 1) s.nearLosslessShort else s.losslessShort) +
+                    s.sharpYuvWarnTail
             },
             checked = sharpYuv
         ) {
@@ -328,21 +329,21 @@ fun SettingsScreen(
             if (it && webpMode != 0) {
                 Toast.makeText(
                     context,
-                    "sharp_yuv 仅在「有损·质量」档生效；当前档位下输出不会有任何变化",
+                    s.sharpYuvLossyOnly,
                     Toast.LENGTH_LONG
                 ).show()
             } else if (it) {
                 Toast.makeText(
                     context,
-                    "对有色图生效，体积可能略增；纯灰度图不会有变化",
+                    s.sharpYuvColorOnly,
                     Toast.LENGTH_LONG
                 ).show()
             }
         }
 
         SwitchRow(
-            title = "小图跳过转 WebP",
-            desc = "原 JPG/PNG 小于 50KB 就不转换，原样复制到输出目录；这类图已被压得很狠，再转只会二次损失",
+            title = s.setSmallSkipTitle,
+            desc = s.setSmallSkipDesc,
             checked = skipSmallWebp
         ) {
             skipSmallWebp = it
@@ -350,11 +351,11 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "智能格式建议",
+            title = s.setFormatHintTitle,
             desc = if (webpMode == 3) {
-                "自动模式已内置内容判别，无需此提示；切回手动模式后可重新开启"
+                s.setFormatHintDescOn
             } else {
-                "批量导入截图/图形时，在参数面板顶部提示改用无损"
+                s.setFormatHintDescOff
             },
             checked = smartSuggest && webpMode != 3,
             enabled = webpMode != 3
@@ -366,29 +367,29 @@ fun SettingsScreen(
     val permissionSection: @Composable () -> Unit = {
 
         PermissionRow(
-            label = "所有文件访问权限",
-            detail = if (permGranted) "已授权，可写任意目录" else "未授权，无法写入任意目录",
+            label = s.setAllFilesLabel,
+            detail = if (permGranted) s.setAllFilesOk else s.setAllFilesNo,
             ok = permGranted,
-            buttonText = if (permGranted) "重新授权" else "去授权"
+            buttonText = if (permGranted) s.regrant else s.grantAccess
         ) { Storage.openAllFilesSettings(context) }
 
         PermissionRow(
-            label = "忽略电池优化",
+            label = s.setBatteryLabel,
             detail = if (batteryFree) {
-                "已加入白名单，后台不易被掐"
+                s.setBatteryOk
             } else {
-                "未加入白名单，长时间压缩可能被系统中断"
+                s.setBatteryNo
             },
             ok = batteryFree,
-            buttonText = if (batteryFree) "查看" else "去设置"
+            buttonText = if (batteryFree) s.view else s.goSettings
         ) {
             Storage.requestIgnoreBatteryOptimizations(context)
             batteryFree = Storage.isIgnoringBatteryOptimizations(context)
         }
 
         SwitchRow(
-            title = "完成后通知",
-            desc = "压缩结束后在通知栏保留结果；关闭后不提醒",
+            title = s.setNotifyTitle,
+            desc = s.setNotifyDesc,
             checked = notifyDone
         ) {
             notifyDone = it
@@ -396,8 +397,8 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "压缩时保持前台服务",
-            desc = "Android 15 起前台服务每日有累计时长上限",
+            title = s.setFgsTitle,
+            desc = s.setFgsDesc,
             checked = keepAlive
         ) {
             keepAlive = it
@@ -406,7 +407,7 @@ fun SettingsScreen(
     }
 
     val interfaceSection: @Composable () -> Unit = {
-        SectionTitle("底栏显示")
+        SectionTitle(s.sectionBottomBar)
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -414,35 +415,35 @@ fun SettingsScreen(
             FilterChip(
                 selected = barLabel,
                 onClick = { onBarLabelChange(true) },
-                label = { Text("图标 + 文字") },
+                label = { Text(s.optIconText) },
                 colors = chipColors
             )
             FilterChip(
                 selected = !barLabel,
                 onClick = { onBarLabelChange(false) },
-                label = { Text("仅图标") },
+                label = { Text(s.optIconOnly) },
                 colors = chipColors
             )
         }
 
         Divider()
 
-        SectionTitle("列表")
+        SectionTitle(s.sectionList)
         listSection()
 
         Divider()
 
         SwitchRow(
-            title = "简洁模式",
-            desc = "隐藏主页的说明性小字；操作、状态和结果数据保留",
+            title = s.setCompactTitle,
+            desc = s.setCompactDesc,
             checked = compactMode
         ) { onCompactModeChange(it) }
 
         Divider()
 
-        SectionTitle("预设按钮")
+        SectionTitle(s.sectionPresetButtons)
         Text(
-            "压缩参数面板右侧的两个按钮，点一下就用预设整套覆盖当前参数",
+            s.sectionPresetDesc,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -451,10 +452,10 @@ fun SettingsScreen(
     }
 
     val imageSection: @Composable () -> Unit = {
-        SectionTitle("跳过")
+        SectionTitle(s.sectionSkip)
         SwitchRow(
-            title = "跳过动图",
-            desc = "GIF / 动态 WebP 重编码只会留下第一帧，默认不处理",
+            title = s.setSkipAnimTitle,
+            desc = s.setSkipAnimDesc,
             checked = skipAnimated
         ) {
             skipAnimated = it
@@ -462,8 +463,8 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "跳过 HDR 照片",
-            desc = "Ultra HDR 的增益图存在 APP2 里，重编码只保主图，HDR 层会整个丢掉",
+            title = s.setSkipHdrTitle,
+            desc = s.setSkipHdrDesc,
             checked = skipHdr
         ) {
             skipHdr = it
@@ -472,15 +473,15 @@ fun SettingsScreen(
 
         Divider()
 
-        SectionTitle("性能")
+        SectionTitle(s.sectionPerf)
         SwitchRow(
-            title = "并行加速",
+            title = s.setParallelTitle,
             desc = if (parallel) {
-                "小图最多 4 张同时压；按小→中→大分段跑，大图要等小图那批结束才轮到。" +
-                    "更吃内存；真有两张以上同时跑时，逐张进度和「跳过本张」会自动隐藏。" +
-                    "m6 强力档每张已吃满 CPU，并行几乎提不了速"
+                s.setParallelDescOn +
+                    s.setParallelDescOn2 +
+                    s.setParallelDescOn3
             } else {
-                "已关闭：逐张串行，最省内存、行为最可预期，慢图可单独跳过"
+                s.setParallelDescOff
             },
             checked = parallel
         ) {
@@ -490,10 +491,10 @@ fun SettingsScreen(
 
         Divider()
 
-        SectionTitle("无损压缩")
+        SectionTitle(s.sectionLossless)
         SwitchRow(
-            title = "PNG 二次优化（oxipng）",
-            desc = "输出 PNG 时再跑一遍无损优化，通常再小 5%–15%，稍慢",
+            title = s.setOxipngTitle,
+            desc = s.setOxipngDesc,
             checked = optPng
         ) {
             optPng = it
@@ -502,7 +503,7 @@ fun SettingsScreen(
 
         Divider()
 
-        SectionTitle("WebP 编码模式")
+        SectionTitle(s.sectionWebpMode)
         webpSection()
     }
 
@@ -515,21 +516,21 @@ fun SettingsScreen(
         if (section != null) {
             SectionPageHeader(section, ::closePage)
             when (section) {
-                "界面" -> interfaceSection()
-                "图片处理" -> imageSection()
-                "权限与保活" -> permissionSection()
+                s.pageInterface -> interfaceSection()
+                s.pageImage -> imageSection()
+                s.pagePermission -> permissionSection()
             }
             Spacer(Modifier.height(32.dp))
         } else {
         Text(
-            "设置",
+            s.settingsTitle,
             style = MaterialTheme.typography.headlineSmall,
             modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)
         )
 
-        SectionTitle("主题")
+        SectionTitle(s.sectionTheme)
         Text(
-            "明暗模式",
+            s.setDarkMode,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
         )
@@ -538,12 +539,12 @@ fun SettingsScreen(
             prefs.themeMode = it
         }
         Text(
-            "配色方案",
+            s.sectionPalette,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 14.dp, bottom = 2.dp)
         )
         Text(
-            "点一下立即生效，只换界面主色，不影响功能",
+            s.sectionPaletteDesc,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -554,23 +555,23 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("界面")
+        SectionTitle(s.pageInterface)
         SectionEntry(
-            summary = "底栏、列表、简洁模式与预设按钮",
-            count = "4 项"
-        ) { openPage("界面") }
+            summary = s.pageInterfaceSummary,
+            count = s.count4
+        ) { openPage(s.pageInterface) }
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("图片处理")
+        SectionTitle(s.pageImage)
         SectionEntry(
-            summary = "跳过、性能、无损压缩与 WebP 编码",
-            count = "5 项"
-        ) { openPage("图片处理") }
+            summary = s.pageImageSummary,
+            count = s.count5
+        ) { openPage(s.pageImage) }
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("输出目录")
+        SectionTitle(s.sectionOutDir)
         Text(
             prefs.outDir,
             style = MaterialTheme.typography.bodySmall,
@@ -588,37 +589,37 @@ fun SettingsScreen(
                     outPath = prefs.outDir
                     showDirDialog = true
                 }
-            ) { Text("修改") }
+            ) { Text(s.edit) }
             OutlinedButton(
                 onClick = {
                     scope.launch {
                         val dir = File(prefs.outDir)
-                        // 只挡执行，不在输入框上拦：先让用户看到为什么不行
+                        // Only block the action instead of the input field, so the user can see why it is not allowed
                         if (!Storage.isSafeToClear(dir)) {
-                            Toast.makeText(context, "该目录靠近存储根，不能一键清空", Toast.LENGTH_LONG)
+                            Toast.makeText(context, s.clearBlocked, Toast.LENGTH_LONG)
                                 .show()
                             return@launch
                         }
                         val st = withContext(Dispatchers.IO) { Storage.dirStat(dir) }
                         if (st.files == 0) {
-                            Toast.makeText(context, "输出目录已经是空的", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, s.clearAlreadyEmpty, Toast.LENGTH_SHORT).show()
                         } else {
                             pendingClear = st
                         }
                     }
                 },
-                // 压缩进行中禁用：正写着的文件被删掉会得到半截文件
+                // Disabled while compressing: deleting a file that is being written leaves a truncated result
                 enabled = !clearing && !vm.running,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = MaterialTheme.colorScheme.error
                 )
-            ) { Text(if (clearing) "清空中…" else "清空") }
+            ) { Text(if (clearing) s.clearing else s.clearBtn) }
         }
 
         SwitchRow(
-            title = "按批次建子目录",
-            desc = "每批输出到「图压/20261117_0607」，几百张也不会混在一起",
+            title = s.setBatchDirTitle,
+            desc = s.setBatchDirDesc,
             checked = batchDir
         ) {
             batchDir = it
@@ -627,12 +628,12 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("输出文件名")
+        SectionTitle(s.sectionOutName)
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SUFFIX_OPTIONS.forEach { (value, label) ->
+            suffixOptions(s).forEach { (value, label) ->
                 FilterChip(
                     selected = suffixMode == value,
                     onClick = {
@@ -646,11 +647,11 @@ fun SettingsScreen(
         }
         Text(
             if (suffixMode == 0) {
-                "沿用原文件名，输出格式改变时只换扩展名"
+                s.nameKeepDesc
             } else if (suffixMode == 3) {
-                "按模板生成，未写扩展名占位符时自动补当前输出格式"
+                s.nameTemplateDesc
             } else {
-                "原名后追加 4 位随机字符或精确到秒的时间，同批多次输出不会互相覆盖"
+                s.nameSuffixDesc
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -661,14 +662,14 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = nameTemplate,
                 onValueChange = {
-                    // 边输边存，切页/被杀也不丢；长度上限与核心侧一致（120）
+                    // Saved on every keystroke so page switches or process death do not lose it; the limit matches the core side (120)
                     nameTemplate = it.take(120)
                     prefs.outNameTemplate = nameTemplate
                 },
-                label = { Text("命名模板") },
+                label = { Text(s.nameTemplateLabel) },
                 placeholder = { Text("{name}_{w}x{h}") },
                 supportingText = {
-                    Text("可用占位符：{name} {w} {h} {date} {time} {ext}")
+                    Text(s.namePlaceholders)
                 },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
@@ -681,7 +682,7 @@ fun SettingsScreen(
                 .replace("{time}", "153000")
                 .replace("{ext}", "webp")
             Text(
-                "示例：$preview",
+                s.nameExample(preview),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 4.dp)
@@ -689,8 +690,8 @@ fun SettingsScreen(
         }
 
         SwitchRow(
-            title = "覆盖同名文件",
-            desc = "关闭时自动加 (1)(2)，保留已有文件",
+            title = s.setOverwriteTitle,
+            desc = s.setOverwriteDesc,
             checked = overwrite
         ) {
             overwrite = it
@@ -699,16 +700,16 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("智能规则")
+        SectionTitle(s.sectionRules)
         Text(
-            "按格式 / 体积 / 像素逐张换参数；从上到下匹配，只生效第一条",
+            s.sectionRulesDesc,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
         )
         if (rules.isEmpty()) {
             Text(
-                "还没有规则；不建规则时行为和现在完全一致",
+                s.rulesEmpty,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp)
@@ -721,16 +722,16 @@ fun SettingsScreen(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        r.name.ifBlank { "规则 ${idx + 1}" },
+                        r.name.ifBlank { s.ruleName(idx + 1) },
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
-                        r.summary(),
+                        r.summary(s),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                TextButton(onClick = { editingRule = r }) { Text("编辑") }
+                TextButton(onClick = { editingRule = r }) { Text(s.editItem) }
                 Switch(
                     checked = r.enabled,
                     onCheckedChange = { on ->
@@ -741,44 +742,44 @@ fun SettingsScreen(
                 )
             }
         }
-        TextButton(onClick = { editingRule = Rule(name = "新规则") }, contentPadding = PaddingValues(0.dp)) {
-            Text("＋ 新建规则")
+        TextButton(onClick = { editingRule = Rule(name = s.newRuleName) }, contentPadding = PaddingValues(0.dp)) {
+            Text(s.newRule)
         }
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("拍摄信息")
+        SectionTitle(s.sectionMeta)
         SwitchRow(
-            title = "保留 EXIF",
-            desc = "默认关闭以缩小体积（元数据是体积大头之一）；需要拍摄时间/机型/GPS 时再开启",
+            title = s.setExifTitle,
+            desc = s.setExifDesc,
             checked = keepExif
         ) {
             keepExif = it
             prefs.keepExif = it
         }
         Text(
-            "无论开关如何，竖拍照片的方向都会被校正到像素上，不会侧躺",
+            s.setExifNote,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
         )
 
         SwitchRow(
-            title = "保留色彩配置（ICC）",
-            desc = "默认关闭以缩小体积；广色域照片（Display P3）请开启，否则颜色会发灰变淡",
+            title = s.setIccTitle,
+            desc = s.setIccDesc,
             checked = keepIcc
         ) {
             keepIcc = it
             prefs.keepIcc = it
         }
         Text(
-            "默认关闭可省 1~5 KB；若图片本身是 Display P3 等广色域，请开启以免偏色",
+            s.setIccNote,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
         )
         Text(
-            "灰度扫描件的印刷曲线（如 Dot Gain 15%）会自动换算成 sRGB，不受此开关影响",
+            s.setIccGrayNote,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
@@ -786,29 +787,29 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("权限与保活")
+        SectionTitle(s.pagePermission)
         SectionEntry(
-            summary = "文件权限、电池优化、完成通知与前台服务",
-            count = "4 项"
-        ) { openPage("权限与保活") }
+            summary = s.pagePermissionSummary,
+            count = s.count4
+        ) { openPage(s.pagePermission) }
         Spacer(Modifier.height(10.dp))
 
-        SectionTitle("关于")
-        // 两行都可点：应用版本给版本号/版本码，核心库给编进 so 的所有库版本与构建日期。
-        // 明细统一由核心库 nativeLibs() 提供，编译期从 Cargo.lock 烘入，与实际依赖一致。
+        SectionTitle(s.sectionAbout)
+        // Both rows are tappable: the app version row shows version name and code, the core row lists every library baked into the shared object with build dates.
+        // Details come from nativeLibs() in the core library, baked in from Cargo.lock at build time so they match the real dependencies.
         InfoLine(
-            "应用版本",
-            "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · 点击看版本明细",
+            s.appVersion,
+            s.versionLine(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
             onClick = { showAbout = true }
         )
         InfoLine(
-            "核心库",
-            ImageBridge.version() + " · 点击查看全部库版本",
+            s.coreLib,
+            ImageBridge.version() + s.coreLibHint,
             onClick = { showLibs = true }
         )
 
-        // 直接查系统里这条权限有没有被授予，而不是写死一句话：
-        // 哪天依赖库把 INTERNET 合并进清单，这里会立刻显示出来
+        // Ask the system whether this permission is granted instead of hardcoding a sentence:
+        // if a dependency ever merges INTERNET into the manifest the row shows it immediately
         val hasInternet = remember {
             context.packageManager.checkPermission(
                 android.Manifest.permission.INTERNET,
@@ -816,15 +817,15 @@ fun SettingsScreen(
             ) == PackageManager.PERMISSION_GRANTED
         }
         InfoLine(
-            "网络权限",
-            if (hasInternet) "已声明 INTERNET" else "无（未声明 INTERNET）",
+            s.netPermission,
+            if (hasInternet) s.netDeclared else s.netAbsent,
             warn = hasInternet
         )
         Text(
             if (hasInternet) {
-                "清单里出现了 INTERNET 权限，请检查依赖库"
+                s.netWarn
             } else {
-                "系统层面没有联网能力，所有网络请求都会被直接拒绝。图片只在本机读写，不上传、不统计、不检查更新。"
+                s.netDesc
             },
             style = MaterialTheme.typography.labelSmall,
             color = if (hasInternet) {
@@ -838,15 +839,15 @@ fun SettingsScreen(
         Divider()
 
         InfoLine(
-            "运行日志",
-            "查看或导出排查日志 · 点击打开",
+            s.logTitle,
+            s.logSummary,
             onClick = {
-                logText = AppLog.read()
+                logText = AppLog.read(s)
                 showLog = true
             }
         )
         Text(
-            "仅记录本机操作与结果，不含图片内容；日志保存在 App 私有目录，卸载即删除",
+            s.logDesc,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
@@ -859,18 +860,18 @@ fun SettingsScreen(
     if (showDirDialog) {
         AlertDialog(
             onDismissRequest = { showDirDialog = false },
-            title = { Text("输出目录") },
+            title = { Text(s.sectionOutDir) },
             text = {
                 Column {
                     OutlinedTextField(
                         value = outPath,
                         onValueChange = { outPath = it },
                         singleLine = true,
-                        label = { Text("绝对路径") },
+                        label = { Text(s.absPath) },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        "默认 /storage/emulated/0/Pictures/图压",
+                        s.defaultPathHint,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp)
@@ -885,36 +886,36 @@ fun SettingsScreen(
                         prefs.outDir = dir
                     }
                     showDirDialog = false
-                }) { Text("确定") }
+                }) { Text(s.ok) }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
-                        prefs.outDir = Storage.defaultOutDir().absolutePath
+                        prefs.outDir = Storage.defaultOutDir(s).absolutePath
                         outPath = prefs.outDir
                         showDirDialog = false
-                    }) { Text("恢复默认") }
-                    TextButton(onClick = { showDirDialog = false }) { Text("取消") }
+                    }) { Text(s.restoreDefaults) }
+                    TextButton(onClick = { showDirDialog = false }) { Text(s.cancel) }
                 }
             }
         )
     }
 
-    // 统计结果非空才弹，避免点开先闪一个「0 个文件」的框
+    // Only show the dialog when the scan found something, so tapping does not flash an empty zero files box
     pendingClear?.let { st ->
         AlertDialog(
             onDismissRequest = { if (!clearing) pendingClear = null },
-            title = { Text("清空输出文件夹") },
+            title = { Text(s.clearDirTitle) },
             text = {
                 Column {
-                    Text("将删除这个目录下的 ${st.files} 个文件：")
+                    Text(s.clearDirHead(st.files))
                     Text(
                         prefs.outDir,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
                     )
-                    Text("共 ${fmtSize(st.bytes)}，删除后无法恢复；已经出现在相册里的成品也会一起消失。")
+                    Text(s.clearDirWarn(fmtSize(st.bytes)))
                 }
             },
             confirmButton = {
@@ -928,8 +929,8 @@ fun SettingsScreen(
                             clearing = false
                             Toast.makeText(
                                 context,
-                                if (ok) "已清空 ${st.files} 个文件"
-                                else "部分文件没删掉，可能正被其他应用占用",
+                                if (ok) s.clearDone(st.files)
+                                else s.clearPartial,
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -938,10 +939,10 @@ fun SettingsScreen(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     )
-                ) { Text("清空") }
+                ) { Text(s.clearBtn) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingClear = null }) { Text("取消") }
+                TextButton(onClick = { pendingClear = null }) { Text(s.cancel) }
             }
         )
     }
@@ -949,7 +950,7 @@ fun SettingsScreen(
     if (editingPreset != 0) {
         val first = editingPreset == 1
         PresetEditorDialog(
-            title = if (first) "预设按钮 1" else "预设按钮 2",
+            title = if (first) s.presetBtn1 else s.presetBtn2,
             initial = if (first) preset1 else preset2,
             factory = if (first) DEFAULT_PRESET_1 else DEFAULT_PRESET_2,
             onDismiss = { editingPreset = 0 },
@@ -966,18 +967,18 @@ fun SettingsScreen(
         )
     }
 
-    // 关于区两个点击弹窗：版本明细 / 全部库版本与构建日期。
-    // 明细文本由核心库编译期烘入，与实际编进 so 的依赖完全一致。
+    // Two dialogs in the About section: version details, and every library version with build dates.
+    // The detail text is baked into the core library at build time and matches what is linked into the shared object.
     if (showAbout || showLibs) {
         AlertDialog(
             onDismissRequest = { showAbout = false; showLibs = false },
             title = {
-                Text(if (showAbout) "应用版本" else "核心库与依赖版本")
+                Text(if (showAbout) s.appVersion else s.aboutLibsTitle)
             },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "图压 ${BuildConfig.VERSION_NAME}  ·  versionCode ${BuildConfig.VERSION_CODE}",
+                        s.aboutVersionLine(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -989,29 +990,29 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "以上版本在编译核心库时从 Cargo.lock 读取并写入 so，" +
-                            "与本机安装的 APK 完全一致；构建日期为 UTC。",
+                        s.aboutNoteA +
+                            s.aboutNoteB,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAbout = false; showLibs = false }) { Text("关闭") }
+                TextButton(onClick = { showAbout = false; showLibs = false }) { Text(s.close) }
             }
         )
     }
 
-    // 运行日志：查看 / 清空 / 导出（导出走系统「保存到文件」）
+    // Run log: view, clear and export, where export goes through the system save to file picker
     if (showLog) {
         AlertDialog(
             onDismissRequest = { showLog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
-            title = { Text("运行日志") },
+            title = { Text(s.logTitle) },
             text = {
                 Column {
                     Text(
-                        "记录导入、压缩结果与崩溃现场；最多 2 MB（4 段 × 512 KB 环形滚动），排查问题时可整份导出。",
+                        s.logDialogDesc,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1028,7 +1029,7 @@ fun SettingsScreen(
                             .padding(10.dp)
                     ) {
                         Text(
-                            text = logText.ifBlank { "（暂无日志）" },
+                            text = logText.ifBlank { s.logEmptyText },
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1040,13 +1041,13 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
                         AppLog.clear()
-                        logText = AppLog.read()
-                        logToast = "日志已清空"
-                    }) { Text("清空") }
+                        logText = AppLog.read(s)
+                        logToast = s.logCleared
+                    }) { Text(s.clearBtn) }
                     TextButton(onClick = {
-                        logExport.launch(AppLog.exportName())
-                    }) { Text("导出") }
-                    TextButton(onClick = { showLog = false }) { Text("关闭") }
+                        logExport.launch(AppLog.exportName(s))
+                    }) { Text(s.export) }
+                    TextButton(onClick = { showLog = false }) { Text(s.close) }
                 }
             }
         )
@@ -1087,8 +1088,9 @@ private fun RuleEditorDialog(
     onSave: (Rule) -> Unit,
     onDelete: () -> Unit
 ) {
+    val s = LocalStrings.current
     var name by remember { mutableStateOf(initial.name) }
-    // 适用格式：不分格式就空着，表示全部
+    // Formats: leaving all of them unchecked means every format
     var fmts by remember { mutableStateOf(initial.formats) }
     var kbFrom by remember { mutableStateOf(if (initial.minKB > 0) initial.minKB.toString() else "") }
     var kbTo by remember { mutableStateOf(if (initial.maxKB > 0) initial.maxKB.toString() else "") }
@@ -1102,19 +1104,19 @@ private fun RuleEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (canDelete) "编辑规则" else "新建规则") },
+        title = { Text(if (canDelete) s.ruleEditTitle else s.ruleNewTitle) },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(24) },
-                    label = { Text("规则名") },
+                    label = { Text(s.ruleNameLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Text(
-                    "适用格式（不选 = 全部）",
+                    s.ruleFormats,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 10.dp)
                 )
@@ -1129,7 +1131,7 @@ private fun RuleEditorDialog(
                 }
 
                 Text(
-                    "原图体积（KB，留空 = 不限）",
+                    s.ruleSizeIn,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 10.dp)
                 )
@@ -1151,7 +1153,7 @@ private fun RuleEditorDialog(
                 }
 
                 Text(
-                    "原图像素（MP，留空 = 不限）",
+                    s.rulePixelIn,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 10.dp)
                 )
@@ -1173,7 +1175,7 @@ private fun RuleEditorDialog(
                 }
 
                 Text(
-                    "命中后改这些（留空 = 沿用当前设置）",
+                    s.ruleOverrideLabel,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 12.dp)
                 )
@@ -1181,14 +1183,14 @@ private fun RuleEditorDialog(
                     OutlinedTextField(
                         value = quality,
                         onValueChange = { quality = it.filter(Char::isDigit).take(3) },
-                        label = { Text("质量 1-100") },
+                        label = { Text(s.ruleQualityLabel) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = targetKB,
                         onValueChange = { targetKB = it.filter(Char::isDigit).take(7) },
-                        label = { Text("压到 KB") },
+                        label = { Text(s.ruleTargetKbLabel) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -1198,7 +1200,7 @@ private fun RuleEditorDialog(
                     modifier = Modifier.padding(top = 6.dp)
                 ) {
                     listOf<Pair<Int?, String>>(
-                        null to "不改", 0 to "跟随", 1 to "JPG", 2 to "PNG", 3 to "WEBP"
+                        null to s.ruleKeep, 0 to s.ruleFollow, 1 to "JPG", 2 to "PNG", 3 to "WEBP"
                     ).forEach { (v, label) ->
                         FilterChip(
                             selected = fmtChoice == v,
@@ -1213,7 +1215,7 @@ private fun RuleEditorDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (canDelete) {
                     TextButton(onClick = onDelete) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
+                        Text(s.delete, color = MaterialTheme.colorScheme.error)
                     }
                 }
                 TextButton(onClick = {
@@ -1230,15 +1232,16 @@ private fun RuleEditorDialog(
                             targetKB = targetKB.toIntOrNull()?.takeIf { it > 0 }
                         )
                     )
-                }) { Text("保存") }
+                }) { Text(s.save) }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.cancel) } }
     )
 }
 
 @Composable
 private fun PresetRow(preset: Preset, onEdit: () -> Unit) {
+    val s = LocalStrings.current
     Row(
         Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1251,16 +1254,16 @@ private fun PresetRow(preset: Preset, onEdit: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                preset.summary(),
+                preset.summary(s),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        OutlinedButton(onClick = onEdit) { Text("编辑") }
+        OutlinedButton(onClick = onEdit) { Text(s.editItem) }
     }
 }
 
-/** 预设编辑：名称 + 一整套参数，复用处理页的参数控件（隐藏底部按钮组） */
+/** Preset editing: a name plus a full parameter set, reusing the parameter controls of the process page with the bottom buttons hidden */
 @Composable
 private fun PresetEditorDialog(
     title: String,
@@ -1269,6 +1272,7 @@ private fun PresetEditorDialog(
     onDismiss: () -> Unit,
     onSave: (Preset) -> Unit
 ) {
+    val s = LocalStrings.current
     var name by remember(initial) { mutableStateOf(initial.name) }
     var draft by remember(initial) { mutableStateOf(initial.applyTo(Params())) }
 
@@ -1287,7 +1291,7 @@ private fun PresetEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(8) },
-                    label = { Text("按钮名称") },
+                    label = { Text(s.presetNameLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
                 )
@@ -1307,9 +1311,9 @@ private fun PresetEditorDialog(
                     TextButton(onClick = {
                         name = factory.name
                         draft = factory.applyTo(Params())
-                    }) { Text("恢复默认") }
+                    }) { Text(s.restoreDefaults) }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("取消") }
+                    TextButton(onClick = onDismiss) { Text(s.cancel) }
                     Button(
                         onClick = {
                             onSave(
@@ -1324,7 +1328,7 @@ private fun PresetEditorDialog(
                             )
                         },
                         modifier = Modifier.padding(start = 8.dp)
-                    ) { Text("保存") }
+                    ) { Text(s.save) }
                 }
             }
         }
@@ -1333,6 +1337,7 @@ private fun PresetEditorDialog(
 
 @Composable
 private fun SectionPageHeader(title: String, onBack: () -> Unit) {
+    val s = LocalStrings.current
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1340,7 +1345,7 @@ private fun SectionPageHeader(title: String, onBack: () -> Unit) {
         IconButton(onClick = onBack) {
             Icon(
                 Icons.Filled.KeyboardArrowLeft,
-                contentDescription = "返回设置",
+                contentDescription = s.backToSettings,
                 tint = MaterialTheme.colorScheme.onSurface
             )
         }
@@ -1354,6 +1359,7 @@ private fun SectionEntry(
     count: String,
     onClick: () -> Unit
 ) {
+    val s = LocalStrings.current
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1381,6 +1387,7 @@ private fun SectionEntry(
 
 @Composable
 private fun Divider() {
+    val s = LocalStrings.current
     HorizontalDivider(
         Modifier.padding(vertical = 6.dp),
         color = MaterialTheme.colorScheme.outlineVariant
@@ -1389,6 +1396,7 @@ private fun Divider() {
 
 @Composable
 private fun SectionTitle(text: String) {
+    val s = LocalStrings.current
     Text(
         text,
         style = MaterialTheme.typography.labelLarge,
@@ -1405,6 +1413,7 @@ private fun SwitchRow(
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit
 ) {
+    val s = LocalStrings.current
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1446,6 +1455,7 @@ private fun PermissionRow(
     buttonText: String,
     onClick: () -> Unit
 ) {
+    val s = LocalStrings.current
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1473,6 +1483,7 @@ private fun InfoLine(
     warn: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
+    val s = LocalStrings.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1509,10 +1520,11 @@ private fun InfoLine(
     }
 }
 
-/** 主题三态：跟随系统 / 浅色 / 深色 */
+/** Three theme states: follow system, light and dark */
 @Composable
 private fun ThemeModeRow(selected: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf("跟随系统", "浅色", "深色")
+    val s = LocalStrings.current
+    val labels = listOf(s.themeFollow, s.themeLight, s.themeDark)
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         labels.forEachIndexed { i, label ->
             SegmentedButton(
@@ -1525,12 +1537,13 @@ private fun ThemeModeRow(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 /**
- * 配色方案网格：6 套色板按「两行三列」排布，每张上方一条三色预览
- * （浅色主色 / 深色背景 / 深色主色），下方写名字。外层是 verticalScroll，
- * 这里用 Row 拼网格，不用 LazyVerticalGrid。
+ * Palette grid: six palettes in two rows of three, each card showing a three color preview on top
+ * (light primary, dark background, dark primary) with its name below. The outer container scrolls vertically,
+ * so the grid is built from rows instead of a LazyVerticalGrid.
  */
 @Composable
 private fun PaletteGrid(selectedId: String, onSelect: (String) -> Unit) {
+    val s = LocalStrings.current
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TuyaPalettes.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1542,7 +1555,7 @@ private fun PaletteGrid(selectedId: String, onSelect: (String) -> Unit) {
                         onClick = { onSelect(p.id) }
                     )
                 }
-                // 6 套正好两行三列；若日后增删导致落单，补等宽占位防止最后一张被拉伸
+                // Six palettes fit two rows of three; if that ever changes, add equal width spacers so the last card is not stretched
                 if (row.size < 3) repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
@@ -1556,6 +1569,7 @@ private fun PaletteCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val s = LocalStrings.current
     val scheme = MaterialTheme.colorScheme
     Column(
         modifier
@@ -1577,7 +1591,7 @@ private fun PaletteCard(
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                palette.name,
+                s.paletteName(palette.id),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
@@ -1588,9 +1602,9 @@ private fun PaletteCard(
                 Text("✓", color = scheme.primary, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        if (palette.tag != null) {
+        if (palette.isDefault) {
             Text(
-                palette.tag,
+                s.paletteDefault,
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant.copy(alpha = 0.85f)
             )

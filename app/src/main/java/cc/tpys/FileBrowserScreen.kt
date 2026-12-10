@@ -69,13 +69,13 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * 文件页：MT 管理器式目录浏览 + 多选。
+ * Files tab: MT Manager style folder browsing with multi select.
  *
- * 交互：
- * - 点文件夹：进入；点图片：交给系统图查看；点非图片：只提示不可处理。
- * - 向右滑：选中该项并进入多选；再点其他项：增删选；对另一项再右滑：
- *   与上次右滑项做区间选择。锚点只对当前目录有效，换目录后重新起锚。
- * - 多选态下，文件夹行右侧出现「进入」，点行本身只负责勾选，不影响继续向内走。
+ * Interaction:
+ * - Tap a folder to enter it; tap an image to open the system viewer; tapping a non image only reports that it cannot be processed.
+ * - Swipe right to select the row and enter multi select; tapping other rows then adds or removes them; swiping right on
+ *   another row extends the range from the anchor. The anchor belongs to the current folder and is reset after a folder change.
+ * - In multi select mode a folder row shows "Open" on the right; tapping the row itself only toggles the check and keeps navigation available.
  */
 @Composable
 fun FileBrowserScreen(
@@ -83,6 +83,7 @@ fun FileBrowserScreen(
     listState: LazyListState,
     compactMode: Boolean
 ) {
+    val s = LocalStrings.current
     val context = LocalContext.current
     val vm: FileBrowserViewModel = viewModel()
     var showThumb by remember { mutableStateOf(prefs.showThumb) }
@@ -93,8 +94,7 @@ fun FileBrowserScreen(
     val risk = InPlaceJournal.lastRecover
 
     LaunchedEffect(Unit) { vm.init() }
-
-    // 不允许在压缩/扫描中误触硬件返回；多选态先退选择，否则回上级目录
+    // Never let hardware back cancel a running batch; in multi select mode leave the selection first, otherwise go up one folder
     BackHandler(enabled = vm.isSelecting() || vm.currentDir.parentFile != null) {
         if (vm.isSelecting()) vm.clearSelection() else vm.goUp()
     }
@@ -118,22 +118,22 @@ fun FileBrowserScreen(
         )
         AlertDialog(
             onDismissRequest = { confirmStart = false },
-            title = { Text("原地替换所选图片？") },
+            title = { Text(s.inPlaceConfirmTitle) },
             text = {
                 Column {
-                    Text("已选 ${vm.selected.size} 项（文件夹会展开处理里面的全部图片）")
+                    Text(s.inPlaceConfirmBody(vm.selected.size))
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "${p.formatLabel} · ${p.quality} · ${p.sizeLabel}" +
+                        "${p.formatLabel(s)} · ${p.quality} · ${p.sizeLabel(s)}" +
                             if (p.targetKB > 0) " · ≤${p.targetKB}KB" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "每张图写回原目录，成功后替换源文件，不额外留副本。" +
-                            "写入失败、压缩后更大或被保护规则挡下时，原图保持不动。" +
-                            "若中途进程被杀，下次启动会按日志收尾。",
+                        s.inPlaceNote1 +
+                            s.inPlaceNote2 +
+                            s.inPlaceNote3,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -143,10 +143,10 @@ fun FileBrowserScreen(
                 TextButton(onClick = {
                     confirmStart = false
                     vm.startInPlace()
-                }) { Text("开始") }
+                }) { Text(s.startBtn) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmStart = false }) { Text("取消") }
+                TextButton(onClick = { confirmStart = false }) { Text(s.cancel) }
             }
         )
     }
@@ -155,31 +155,31 @@ fun FileBrowserScreen(
         AlertDialog(
             onDismissRequest = { vm.clearReport() },
             title = {
-                Text(if (report.cancelled) "已中止" else "原地处理完成")
+                Text(if (report.cancelled) s.abortedLabel else s.inPlaceDone)
             },
             text = {
                 Column {
                     Text(
-                        "完成 ${report.done} · 跳过 ${report.skipped} · 失败 ${report.failed}"
+                        s.reportCounts(report.done, report.skipped, report.failed)
                     )
                     if (report.srcBytes > 0 && report.outBytes > 0) {
                         Text(
                             "${fmtSize(report.srcBytes)} → ${fmtSize(report.outBytes)}" +
-                                "（${report.ratioPct}%）· 省 ${fmtSize(report.savedBytes)}",
+                                s.reportRatio(report.ratioPct, fmtSize(report.savedBytes)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (report.elapsedMs > 0) {
                         Text(
-                            "耗时 ${String.format("%.1f", report.elapsedMs / 1000.0)} 秒",
+                            s.elapsedText(String.format("%.1f", report.elapsedMs / 1000.0)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (report.failures.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
-                        Text("失败项（最多列 5 条）", style = MaterialTheme.typography.labelMedium)
+                        Text(s.failuresTitle, style = MaterialTheme.typography.labelMedium)
                         report.failures.take(5).forEach {
                             Text(
                                 it,
@@ -196,7 +196,7 @@ fun FileBrowserScreen(
                 TextButton(onClick = {
                     vm.clearReport()
                     vm.refresh()
-                }) { Text("知道了") }
+                }) { Text(s.gotIt) }
             }
         )
     }
@@ -226,12 +226,12 @@ fun FileBrowserScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "没有「所有文件访问权限」，目录可能读不全",
+                        s.noAllFiles,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { Storage.openAllFilesSettings(context) }) {
-                        Text("去授权")
+                        Text(s.grantAccess)
                     }
                 }
             }
@@ -239,7 +239,7 @@ fun FileBrowserScreen(
 
         if (risk != null && risk.unresolved > 0) {
             Text(
-                "上次原地处理有 ${risk.unresolved} 项没收尾，已留在应用日志目录待查",
+                s.journalPending(risk.unresolved),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -270,10 +270,10 @@ fun FileBrowserScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(vm.listError!!, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { vm.goUp() }) { Text("返回上级") }
+                    TextButton(onClick = { vm.goUp() }) { Text(s.goUp) }
                 }
                 vm.loading && vm.entries.isEmpty() -> Text(
-                    "正在读取目录…",
+                    s.readingDir,
                     modifier = Modifier.padding(24.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -281,9 +281,9 @@ fun FileBrowserScreen(
                     Modifier.fillMaxSize().padding(24.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text("此目录是空的", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(s.emptyDir, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "多选时可以继续返回上级或进入子文件夹，已选项会保留",
+                        s.emptyDirHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -314,7 +314,7 @@ fun FileBrowserScreen(
             compact = compactMode,
             onStart = {
                 if (vm.selected.isEmpty()) {
-                    Toast.makeText(context, "先右滑选中文件或文件夹", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, s.swipeHint, Toast.LENGTH_SHORT).show()
                 } else {
                     confirmStart = true
                 }
@@ -332,6 +332,7 @@ private fun PathHeader(
     onSort: () -> Unit,
     sortLabel: String
 ) {
+    val s = LocalStrings.current
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -372,16 +373,16 @@ private fun PathHeader(
             TextButton(
                 onClick = onTree,
                 contentPadding = PaddingValues(horizontal = 6.dp)
-            ) { Text("目录树", style = MaterialTheme.typography.labelMedium) }
+            ) { Text(s.dirTree, style = MaterialTheme.typography.labelMedium) }
             TextButton(
                 onClick = { vm.refresh() },
                 contentPadding = PaddingValues(horizontal = 6.dp)
-            ) { Text("刷新", style = MaterialTheme.typography.labelMedium) }
+            ) { Text(s.refresh, style = MaterialTheme.typography.labelMedium) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (vm.isSelecting()) "已选 ${vm.selected.size} 项 · 跨目录保留"
-                else "当前 ${vm.entries.size} 项 · 右滑选中",
+                if (vm.isSelecting()) s.selectedCount(vm.selected.size)
+                else s.entriesCount(vm.entries.size),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -391,7 +392,7 @@ private fun PathHeader(
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
                 Text(
-                    "排序 · $sortLabel",
+                    s.sortLabelText(sortLabel),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -401,7 +402,7 @@ private fun PathHeader(
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
                 Text(
-                    if (showThumb) "缩略图：开" else "缩略图：关",
+                    if (showThumb) s.thumbOn else s.thumbOff,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -413,6 +414,7 @@ private fun PathHeader(
 @Composable
 private fun BatchStatus(vm: FileBrowserViewModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+    val s = LocalStrings.current
         if (vm.scanning || vm.running) {
             if (vm.running && vm.total > 0) {
                 LinearProgressIndicator(
@@ -425,9 +427,9 @@ private fun BatchStatus(vm: FileBrowserViewModel) {
         }
         Text(
             when {
-                vm.scanning && vm.phase.startsWith("正在读取") ->
+                vm.scanning && vm.phase.startsWith(s.reading) ->
                     "${vm.phase} ${vm.probed}/${vm.found}"
-                vm.scanning -> "${vm.phase} · 已找到 ${vm.found} 张"
+                vm.scanning -> s.phaseFound(vm.phase, vm.found)
                 else -> "${vm.phase} ${vm.finished}/${vm.total}" +
                     if (vm.currentName.isNotBlank()) " · ${vm.currentName}" else ""
             },
@@ -449,8 +451,10 @@ private fun FileRow(
     onOpenDir: () -> Unit,
     onToggle: () -> Unit,
     onSwipe: () -> Unit,
+
     onPreview: () -> Unit
 ) {
+    val s = LocalStrings.current
     val haptic = LocalHapticFeedback.current
     val threshold = with(LocalDensity.current) { 56.dp.toPx() }
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -528,9 +532,9 @@ private fun FileRow(
             )
             Text(
                 when {
-                    entry.isDir -> "文件夹"
-                    entry.isImage -> "${fmtSize(entry.file.length())} · ${extLabel(entry.file)}"
-                    else -> "${fmtSize(entry.file.length())} · 不支持"
+                    entry.isDir -> s.folderLabel
+                    entry.isImage -> "${fmtSize(entry.file.length())} · ${extLabel(entry.file, s)}"
+                    else -> s.unsupportedSize(fmtSize(entry.file.length()))
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -543,7 +547,7 @@ private fun FileRow(
                 onClick = onOpenDir,
                 contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
-                Text("进入", style = MaterialTheme.typography.labelMedium)
+                Text(s.enter, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -551,13 +555,14 @@ private fun FileRow(
 
 @Composable
 private fun FileThumb(entry: FileEntry, showThumb: Boolean) {
+    val s = LocalStrings.current
     val context = LocalContext.current
     val thumbItem = remember(entry.path, entry.file.lastModified(), entry.file.length()) {
         Item(
             path = entry.path,
             name = entry.file.name,
             srcSize = entry.file.length(),
-            format = extLabel(entry.file)
+            format = extLabel(entry.file, s)
         )
     }
     val key = remember(entry.path, entry.file.lastModified(), entry.file.length()) {
@@ -611,13 +616,14 @@ private fun SortDialog(
     onDismiss: () -> Unit,
     onApply: (FileSort, Boolean, Boolean) -> Unit
 ) {
+    val s = LocalStrings.current
     var mode by remember { mutableStateOf(initial) }
     var reverse by remember { mutableStateOf(initialReverse) }
     var localOnly by remember { mutableStateOf(initialLocalOnly) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("排序方式") },
+        title = { Text(s.sortModeTitle) },
         text = {
             Column {
                 Row(
@@ -625,12 +631,12 @@ private fun SortDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(Modifier.weight(1f)) {
-                        SortOption("按名称", FileSort.Name, mode) { mode = it }
-                        SortOption("按日期", FileSort.Date, mode) { mode = it }
+                        SortOption(s.sortByName, FileSort.Name, mode) { mode = it }
+                        SortOption(s.sortByDate, FileSort.Date, mode) { mode = it }
                     }
                     Column(Modifier.weight(1f)) {
-                        SortOption("按大小", FileSort.Size, mode) { mode = it }
-                        SortOption("按类型", FileSort.Type, mode) { mode = it }
+                        SortOption(s.sortBySize, FileSort.Size, mode) { mode = it }
+                        SortOption(s.sortByType, FileSort.Type, mode) { mode = it }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -643,7 +649,7 @@ private fun SortDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(checked = reverse, onCheckedChange = { reverse = it })
-                    Text("逆向排序", style = MaterialTheme.typography.bodyMedium)
+                    Text(s.sortReverse, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(
                     Modifier
@@ -654,25 +660,25 @@ private fun SortDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(checked = localOnly, onCheckedChange = { localOnly = it })
-                    Text("仅应用在该文件夹", style = MaterialTheme.typography.bodyMedium)
+                    Text(s.sortLocalOnly, style = MaterialTheme.typography.bodyMedium)
                 }
                 Text(
-                    "勾选后只记住当前目录；不勾选则应用到全部文件夹",
+                    s.sortLocalOnlyHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "文件夹始终在前；逆向只反转同组内的顺序",
+                    s.sortReverseHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(mode, reverse, localOnly) }) { Text("应用") }
+            TextButton(onClick = { onApply(mode, reverse, localOnly) }) { Text(s.apply) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
         }
     )
 }
@@ -694,17 +700,18 @@ private fun SortOption(label: String, value: FileSort, current: FileSort, onPick
 
 @Composable
 private fun DirectoryTreeDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit) {
+    val s = LocalStrings.current
     val context = LocalContext.current
     val roots = remember { FileScan.volumes(context.applicationContext as android.app.Application) }
     val crumbs = vm.breadcrumbs()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("目录树") },
+        title = { Text(s.dirTree) },
         text = {
             Column(Modifier.heightIn(max = 460.dp)) {
                 Text(
-                    "存储卷",
+                    s.volumes,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -719,7 +726,7 @@ private fun DirectoryTreeDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text(
-                    "当前路径",
+                    s.currentPath,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -736,7 +743,7 @@ private fun DirectoryTreeDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit)
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(onClick = onDismiss) { Text(s.close) }
         }
     )
 }
@@ -784,6 +791,7 @@ private fun FileActionBar(
     compact: Boolean,
     onStart: () -> Unit
 ) {
+    val s = LocalStrings.current
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         Column(Modifier.fillMaxWidth()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -797,12 +805,12 @@ private fun FileActionBar(
                             onClick = { vm.stop() },
                             enabled = !vm.stopping,
                             modifier = Modifier.weight(1f).height(40.dp)
-                        ) { Text(if (vm.stopping) "中止中…" else "中止") }
+                        ) { Text(if (vm.stopping) s.stoppingEn else s.stopBtn) }
                         if (vm.running && !vm.stopping && !vm.parallelEnabled) {
                             OutlinedButton(
                                 onClick = { vm.skipCurrent() },
                                 modifier = Modifier.weight(1f).height(40.dp)
-                            ) { Text("跳过本张") }
+                            ) { Text(s.skipThis) }
                         }
                     }
                 } else {
@@ -830,7 +838,7 @@ private fun FileActionBar(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "全选",
+                                    s.selectAll,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -849,7 +857,7 @@ private fun FileActionBar(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "反选",
+                                    s.invertSel,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -859,11 +867,11 @@ private fun FileActionBar(
                             onClick = onStart,
                             enabled = vm.selected.isNotEmpty(),
                             modifier = Modifier.weight(1f).height(40.dp)
-                        ) { Text("开始压缩") }
+                        ) { Text(s.startCompress) }
                     }
                     if (!compact) {
                         Text(
-                            "原地替换：不新建副本；参数取主页/设置，输出目录不参与",
+                            s.inPlaceFooter,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp)
@@ -875,6 +883,6 @@ private fun FileActionBar(
     }
 }
 
-private fun extLabel(f: File): String =
-    f.name.substringAfterLast('.', "").uppercase().ifBlank { "图片" }
+private fun extLabel(f: File, s: Strings): String =
+    f.name.substringAfterLast('.', "").uppercase().ifBlank { s.imageLabel }
 

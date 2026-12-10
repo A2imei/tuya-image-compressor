@@ -1,22 +1,22 @@
-//! ICC 色彩配置文件的提取与回填。
+//! Extraction and re-insertion of ICC color profiles.
 //!
-//! 为什么要自己搬：mozjpeg 只做 YCbCr→RGB 的数值转换，不认 ICC。Display P3
-//! 照片被这么解出来，得到的是 P3 的 R'G'B' 数值，但输出文件里又没有 profile
-//! 声明，看图软件一律按 sRGB 解释 —— 颜色就会发灰、变淡。把 ICC 段原样搬到
-//! 输出里，像素数值与 profile 配对不变，颜色才是对的，而且广色域也没丢。
+//! Why hand rolled: mozjpeg only converts YCbCr to RGB numerically and ignores ICC. A Display P3
+//! photo decoded that way yields P3 R'G'B' values in a file that declares no profile, so viewers
+//! interpret them as sRGB and colors turn gray and dull. Copying the ICC segment keeps values and
+//! profile paired, so colors stay right and the wide gamut survives.
 //!
-//! 只搬不转：真要转 sRGB 得引 lcms2，几 MB 的依赖，收益反而更小。
+//! Copy only, never convert: real sRGB conversion needs lcms2, megabytes of dependency for less.
 //!
-//! 唯一的例外是**灰度 profile**（见 [`gray_to_srgb_lut`]）：它的空间是 GRAY，
-//! 而输出的 JPEG/PNG/WebP 都是三通道 RGB，profile 与像素通道数对不上，解码端
-//! 建不出 transform，只能丢弃 —— 搬了等于没搬。灰度图的中性轴映射又是一维的，
-//! 一条 256 项查找表就能烘进像素，所以这里破例做一次真正的转换。
+//! The one exception is a **gray profile** (see [`gray_to_srgb_lut`]): its space is GRAY while
+//! the output JPEG/PNG/WebP is three-channel RGB, so the profile contradicts the channel count,
+//! decoders cannot build a transform and drop it, which makes copying pointless. The neutral axis
+//! of gray is one dimensional anyway, so a 256 entry lookup table bakes it into pixels.
 
 use crate::compress::OutFormat;
 
 const ICC_TAG: &[u8] = b"ICC_PROFILE\0";
 
-/// 从输入文件里取出 ICC profile。三种格式各走各的容器。
+/// Extracts the ICC profile from an input file; each format uses its own container.
 pub fn extract(input: &[u8], kind: OutFormat) -> Option<Vec<u8>> {
     match kind {
         OutFormat::Jpeg => jpeg_icc(input),
@@ -27,7 +27,7 @@ pub fn extract(input: &[u8], kind: OutFormat) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- JPEG
 
-/// APP2 段里的 ICC 可能被拆成多段（每段上限 64KB），按序号拼回来。
+/// An APP2 ICC payload may be split across segments (64 KB each); stitch them back by sequence.
 fn jpeg_icc(d: &[u8]) -> Option<Vec<u8>> {
     if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 {
         return None;
@@ -39,7 +39,7 @@ fn jpeg_icc(d: &[u8]) -> Option<Vec<u8>> {
             break;
         }
         let m = d[i + 1];
-        // SOS 之后是熵编码数据，没有段结构了
+        // After SOS comes entropy coded data with no segment structure
         if m == 0xDA || m == 0xD9 {
             break;
         }
@@ -65,18 +65,18 @@ fn jpeg_icc(d: &[u8]) -> Option<Vec<u8>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// 按 ICC 规范插在 SOI 之后、其余段之前；超过 64KB 的 profile 需要分段。
+/// Inserted after SOI and before other segments per the ICC spec; profiles above 64 KB split.
 pub fn splice_jpeg(out: &mut Vec<u8>, icc: &[u8]) {
     if icc.is_empty() || out.len() < 2 {
         return;
     }
-    const MAX_CHUNK: usize = 65517; // 65533(长度字段上限) - 16(段头)
+    const MAX_CHUNK: usize = 65517; // 65533 (length field limit) - 16 (segment header)
     let chunks: Vec<&[u8]> = icc.chunks(MAX_CHUNK).collect();
     let total = chunks.len().min(255) as u8;
     let mut seg = Vec::with_capacity(icc.len() + chunks.len() * 18);
     for (idx, c) in chunks.iter().enumerate().take(255) {
         seg.extend_from_slice(&[0xFF, 0xE2]);
-        let len = (16 + c.len()) as u16; // 长度字段：自身 2 + tag 12 + seq 1 + total 1 + 数据
+        let len = (16 + c.len()) as u16; // length field: 2 self + 12 tag + 1 seq + 1 total + data
         seg.extend_from_slice(&len.to_be_bytes());
         seg.extend_from_slice(ICC_TAG);
         seg.push(idx as u8 + 1);
@@ -119,16 +119,16 @@ fn webp_icc(d: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// 重排 WebP 容器：把 ICCP 挂在 VP8X 后面。
+/// Repacks the WebP container so ICCP follows VP8X.
 ///
-/// libwebp 只在带透明/动画时才会输出 VP8X，无 alpha 的图是「RIFF + VP8 」的
-/// 简单格式，放 ICC 必须先升级成扩展格式，canvas 尺寸从 VP8/VP8L 头里读。
+/// libwebp only emits VP8X when alpha or animation is present; a no-alpha image is plain
+/// "RIFF + VP8", so ICC requires upgrading to the extended format with canvas size from VP8/VP8L.
 pub fn splice_webp(d: Vec<u8>, icc: &[u8]) -> Vec<u8> {
     if icc.is_empty() || d.len() < 12 || &d[0..4] != b"RIFF" || &d[8..12] != b"WEBP" {
         return d;
     }
 
-    let mut chunks: Vec<(&[u8], usize, usize)> = Vec::new(); // (id, data 起点, 长度)
+    let mut chunks: Vec<(&[u8], usize, usize)> = Vec::new(); // (id, data offset, length)
     let mut off = 12usize;
     while off + 8 <= d.len() {
         let size = rd32(&d, off + 4) as usize;
@@ -144,15 +144,15 @@ pub fn splice_webp(d: Vec<u8>, icc: &[u8]) -> Vec<u8> {
 
     let mut body: Vec<u8> = Vec::with_capacity(d.len() + icc.len() + 32);
 
-    // 已经带 VP8X：只把 ICC 标志位补上，原样保留其余字节
+    // VP8X already present: set the ICC flag and keep every other byte as is
     let has_vp8x = chunks[0].0 == b"VP8X" && chunks[0].2 >= 10;
     if has_vp8x {
         let (_, s, n) = chunks[0];
         let mut vp8x = d[s..s + n].to_vec();
-        vp8x[0] |= 0x20; // ICC profile 标志
+        vp8x[0] |= 0x20; // ICC profile flag
         push_chunk(&mut body, b"VP8X", &vp8x);
     } else {
-        // 从码流头补 canvas 尺寸（VP8X 的宽高是「值-1」的 24 位）
+        // Fill the canvas size from the bitstream header (VP8X stores value-1 in 24 bits)
         let main = chunks.iter().find(|c| c.0 == b"VP8 " || c.0 == b"VP8L");
         let (w, h) = match main.and_then(|c| {
             let s = c.1;
@@ -213,7 +213,7 @@ fn parse_vp8_dim(d: &[u8], id: &[u8]) -> Option<(u32, u32)> {
         let h = ((bits >> 14) & 0x3FFF) + 1;
         return Some((w, h));
     }
-    // VP8 关键帧：3 字节帧标签 + 3 字节起始码，之后是两个 14 位尺寸
+    // VP8 keyframe: 3 byte frame tag + 3 byte start code, then two 14 bit dimensions
     if d.len() < 10 || d[3] != 0x9D || d[4] != 0x01 || d[5] != 0x2A {
         return None;
     }
@@ -237,7 +237,7 @@ fn png_icc(d: &[u8]) -> Option<Vec<u8>> {
         }
         if id == b"iCCP" {
             let body = &d[off + 8..off + 8 + len];
-            // name\0 + 压缩方法(1) + zlib 数据
+            // name\0 + compression method (1) + zlib data
             let zero = body.iter().position(|b| *b == 0)?;
             if body.len() < zero + 2 || body[zero + 1] != 0 {
                 return None;
@@ -252,7 +252,7 @@ fn png_icc(d: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// 在 IHDR 之后插 iCCP（PNG 要求它出现在 PLTE/IDAT 之前）。
+/// Inserts iCCP after IHDR (PNG requires it before PLTE/IDAT).
 pub fn splice_png(d: Vec<u8>, icc: &[u8]) -> Vec<u8> {
     if icc.is_empty() || d.len() < 33 || &d[1..4] != b"PNG" {
         return d;
@@ -267,7 +267,7 @@ pub fn splice_png(d: Vec<u8>, icc: &[u8]) -> Vec<u8> {
     let name = b"ICC Profile\0";
     let mut body = Vec::with_capacity(name.len() + 2 + z.len());
     body.extend_from_slice(name);
-    body.push(0); // 压缩方法：deflate
+    body.push(0); // compression method: deflate
     body.extend_from_slice(&z);
 
     let mut chunk = Vec::with_capacity(body.len() + 12);
@@ -315,28 +315,28 @@ fn crc32(data: &[u8]) -> u32 {
     c ^ 0xFFFF_FFFF
 }
 
-// ---------------------------------------------------------------- 灰度曲线
+// ---------------------------------------------------------------- gray curve
 
-/// profile 的 data colour space 是否为灰度。
+/// Whether the profile data color space is gray.
 ///
-/// GRAY 空间的 profile 只能配单通道文件；一旦输出的像素是 RGB（WebP 一定是），
-/// 这个标签就挂不上去，留着只会让解码端建 transform 失败后整体忽略。
+/// A GRAY profile only fits single-channel files; once the output is RGB (WebP always is)
+/// the tag cannot attach, and keeping it only makes decoders fail the transform and ignore it.
 pub fn is_gray_space(profile: &[u8]) -> bool {
     profile.len() >= 20 && &profile[16..20] == b"GRAY"
 }
 
-/// 灰度 profile 的色调曲线：存储值 → 在 sRGB 屏幕上应显示的编码值。
+/// Tone curve of a gray profile: stored value -> encoded value to show on an sRGB display.
 ///
-/// 为什么灰度可以只查一条表：GRAY 空间的 PCS 是 XYZ，中性轴上 X = Xn·Y、
-/// Z = Zn·Y，经 D50→D65 适应后仍落在白轴上，于是 R = G = B，整条映射退化成
-/// 「曲线取线性亮度 → sRGB 编码函数」的一维运算。实测与 lcms 的差 ≤2 级。
+/// Why one table suffices for gray: the GRAY PCS is XYZ and the neutral axis has X = Xn*Y,
+/// Z = Zn*Y, which after D50 to D65 adaptation stays on the white axis, so R = G = B and the
+/// mapping collapses to "curve to linear luminance, then the sRGB transfer". Within 2 levels of lcms.
 ///
-/// 返回 `None` 表示以下三种情况，都按「不动」处理：
-/// - 不是灰度 profile（RGB 的广色域映射要 3×3 矩阵，不在本函数范围）
-/// - 曲线缺失或类型不认识
-/// - 算出来与恒等映射完全一致（本来就是 sRGB，查表没意义）
+/// Returns `None` in three cases, all handled as "leave untouched":
+/// - not a gray profile (RGB wide gamut needs a 3x3 matrix, out of scope here)
+/// - curve missing or of an unknown type
+/// - the result equals identity (already sRGB, so a table adds nothing)
 pub fn gray_to_srgb_lut(profile: &[u8]) -> Option<[u8; 256]> {
-    // 128 字节头 + 标签数；data colour space 必须声明为 GRAY
+    // 128 byte header + tag count; data color space must declare GRAY
     if profile.len() < 132 || &profile[16..20] != b"GRAY" {
         return None;
     }
@@ -354,7 +354,7 @@ pub fn gray_to_srgb_lut(profile: &[u8]) -> Option<[u8; 256]> {
     (!identity).then_some(lut)
 }
 
-/// 按标签签名取出标签数据（含 4 字节类型）。
+/// Returns tag data by signature (including the 4 byte type).
 fn tag<'a>(profile: &'a [u8], sig: &[u8; 4]) -> Option<&'a [u8]> {
     let n = u32::from_be_bytes([profile[128], profile[129], profile[130], profile[131]]) as usize;
     for k in 0..n {
@@ -371,7 +371,7 @@ fn tag<'a>(profile: &'a [u8], sig: &[u8; 4]) -> Option<&'a [u8]> {
         let len = u32::from_be_bytes([
             profile[at + 8], profile[at + 9], profile[at + 10], profile[at + 11],
         ]) as usize;
-        // 长度至少容得下类型 + 保留字段
+        // Length must at least hold the type and reserved fields
         if len < 8 || off.checked_add(len)? > profile.len() {
             return None;
         }
@@ -384,7 +384,7 @@ fn curve_of(profile: &[u8], sig: &[u8; 4]) -> Option<ToneCurve> {
     parse_curve(tag(profile, sig)?)
 }
 
-/// ICC 里三种色调曲线表示法（curv / para），统一成一个求值接口。
+/// The three ICC curve encodings (curv / para) behind one evaluation interface.
 enum ToneCurve {
     Gamma(f32),
     Table(Vec<f32>),
@@ -392,7 +392,7 @@ enum ToneCurve {
 }
 
 impl ToneCurve {
-    /// 输入 0..1 的存储值，返回 0..1 的线性亮度。
+    /// Takes a stored value in 0..1 and returns linear luminance in 0..1.
     fn eval(&self, x: f32) -> f32 {
         match self {
             ToneCurve::Gamma(g) => x.powf(*g),
@@ -400,7 +400,7 @@ impl ToneCurve {
                 if t.is_empty() {
                     return x;
                 }
-                // 表里存的是 0..1 的线性亮度，按位置线性插值
+                // The table holds linear luminance in 0..1; interpolate by position
                 let pos = x * (t.len() - 1) as f32;
                 let i = pos as usize;
                 if i + 1 >= t.len() {
@@ -448,7 +448,7 @@ fn parse_curve(d: &[u8]) -> Option<ToneCurve> {
             match n {
                 0 => Some(ToneCurve::Gamma(1.0)),
                 1 => {
-                    // u8Fixed8：255.0 表示 gamma 1.0
+                    // u8Fixed8: 255.0 means gamma 1.0
                     if d.len() < 14 {
                         return None;
                     }
@@ -494,7 +494,7 @@ fn parse_curve(d: &[u8]) -> Option<ToneCurve> {
     }
 }
 
-/// 线性亮度 → sRGB 编码值（IEC 61966-2-1 的分段 OETF）。
+/// Linear luminance -> sRGB encoded value (the piecewise OETF of IEC 61966-2-1).
 fn srgb_encode(y: f32) -> u8 {
     let v = if y <= 0.003_130_8 {
         12.92 * y

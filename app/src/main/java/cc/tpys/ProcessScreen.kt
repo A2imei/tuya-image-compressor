@@ -125,16 +125,16 @@ import kotlin.math.roundToInt
 import java.io.File
 import java.util.Locale
 
-private val FORMAT_OPTIONS = listOf(
-    0 to "原格式",
+private fun formatOptions(s: Strings): List<Pair<Int, String>> = listOf(
+    0 to s.fmtOriginal,
     1 to "JPG",
     2 to "PNG",
     3 to "WEBP"
 )
 
 /**
- * WebP 编码模式四选一：只有按钮行、不含文字解释。
- * 设置页与主页共用同一套按钮和配色，点击后写回 prefs.webpMode 即两处同步。
+* WebP encoding mode, one of four: buttons only, no explanatory text.
+* The settings page and the home tab share these buttons and colors, and a tap writes prefs.webpMode so both stay in sync.
  */
 @Composable
 internal fun WebpModeChips(
@@ -142,6 +142,7 @@ internal fun WebpModeChips(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalStrings.current
     val chipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
         selectedLabelColor = MaterialTheme.colorScheme.primary
@@ -153,35 +154,35 @@ internal fun WebpModeChips(
         FilterChip(
             selected = selected == 0,
             onClick = { onSelect(0) },
-            label = { Text("有损·质量") },
+            label = { Text(s.webpLossyQuality) },
             colors = chipColors
         )
         FilterChip(
             selected = selected == 1,
             onClick = { onSelect(1) },
-            label = { Text("近无损") },
+            label = { Text(s.nearLosslessShort) },
             colors = chipColors
         )
         FilterChip(
             selected = selected == 2,
             onClick = { onSelect(2) },
-            label = { Text("无损") },
+            label = { Text(s.losslessShort) },
             colors = chipColors
         )
         FilterChip(
             selected = selected == 3,
             onClick = { onSelect(3) },
-            label = { Text("自动·按内容") },
+            label = { Text(s.webpAutoContent) },
             colors = chipColors
         )
     }
 }
 
 /**
- * 编码引擎二选一的小 chip。
- * 关键：点击与长按全部交给外层 [combinedClickable] 独占处理，
- * 不使用 FilterChip —— 后者内部自带 clickable 会先消费点击事件，
- * 导致叠加在外层的 combinedClickable 的 onClick 永远收不到（点击无反应）。
+* Small chip that picks one of the two encoders.
+* Key point: taps and long presses are handled exclusively by the outer [combinedClickable].
+* FilterChip is not used because it brings its own clickable that consumes the tap first,
+* so the onClick of the outer combinedClickable would never fire and the chip would look dead.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -192,10 +193,11 @@ private fun EngineChip(
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalStrings.current
     val shape = RoundedCornerShape(16.dp)
     Surface(
-        // clip 必须放在 combinedClickable 之前：ripple 是 clickable 绘制的，
-        // 先 clip 才能让矩形 ripple 被裁成圆角胶囊，触控反馈与 UI 形状一致。
+        // clip must come before combinedClickable: the ripple is drawn by clickable,
+        // and clipping first lets the rectangular ripple be cut into the rounded capsule, matching the touch feedback to the shape.
         modifier = modifier.clip(shape).combinedClickable(
             onClick = onClick,
             onLongClick = onLongClick
@@ -232,28 +234,29 @@ fun ProcessScreen(
     listState: LazyListState,
     compactMode: Boolean
 ) {
+    val s = LocalStrings.current
     val context = LocalContext.current
     var needPermission by remember { mutableStateOf(!Storage.hasAllFilesAccess()) }
     var params by remember { mutableStateOf(prefs.params()) }
-    // 编码引擎：0=图压(Rust 核心) / 1=系统(Android 原生)。与设置页共用 prefs.engine
+    // Encoder: 0 = Tuya (Rust core) / 1 = system (Android native). Shared with the settings page through prefs.engine
     var engine by remember { mutableStateOf(prefs.engine) }
     var showEngineInfo by remember { mutableStateOf(false) }
-    // WebP 编码模式：与设置页共用同一份 prefs.webpMode，本页按钮就近切换
+    // WebP encoding mode: the same prefs.webpMode as the settings page, switched right here for convenience
     var webpMode by remember { mutableStateOf(prefs.webpMode) }
-    // 伪装后缀：实际转目标格式、文件名仍用原扩展名（.jpg 仍叫 .jpg），便于原地替换
+    // Disguised extension: encodes to the target format but keeps the original extension in the name (.jpg stays .jpg) so results can replace the source in place
     var keepOriginalExt by remember { mutableStateOf(prefs.keepOriginalExt) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<Item?>(null) }
 
-    // 多选删除：选中集合按 key 记，列表变化（删除/新增）时不会串位
+    // Multi select delete: the selection is kept by key so it never slips when the list changes through deletes or inserts
     var selecting by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<String>() }
 
-    // 多选拖动排序：用 key 记录正在拖动的项，y 为相对起点的累积位移。
-    // 用 key 而非 index 定位，重排过程中 index 会变，key 始终指向同一项。
+    // Multi select drag sorting: the dragged item is tracked by key and y is the accumulated offset from the start point.
+    // Keys are used instead of indexes because indexes shift during a reorder while a key always points at the same item.
     var draggingKey by remember { mutableStateOf<String?>(null) }
     val dragY = remember { mutableFloatStateOf(0f) }
-    // 行高由第 0 个 item 上报（多选态行高一致），未上报前用 0 表示"尚不可拖动"
+    // Row height is reported by item zero, since rows share one height in multi select; 0 means dragging is not available yet
     val rowHeightPx = remember { mutableFloatStateOf(0f) }
     val haptic = LocalHapticFeedback.current
 
@@ -268,7 +271,7 @@ fun ProcessScreen(
         if (!selected.remove(key)) selected.add(key)
     }
 
-    // 选择态下返回键先退出多选，不误退 App
+    // Back first leaves multi select while selecting, so the app is not closed by accident
     BackHandler(enabled = selecting) { exitSelect() }
 
     val showThumb = prefs.showThumb
@@ -278,20 +281,20 @@ fun ProcessScreen(
     val showMeta = prefs.showMeta
     val comparePreview = prefs.comparePreview
 
-    // 列表被清空（含底栏上滑清空）时，选择态一并结束
+    // When the list becomes empty, including the swipe up clear on the bottom bar, the selection ends as well
     LaunchedEffect(vm.items.size) {
         if (vm.items.isEmpty() && selecting) exitSelect()
-        // 已删掉的项不该留在选中集合里
+        // Deleted items must not stay in the selection
         val alive = vm.items.map { it.key }.toSet()
         selected.removeAll { it !in alive }
     }
 
-    // 开始压缩时退出多选：运行中不允许删项，留着选择态只会误导
+    // Starting a run leaves multi select: deleting is not allowed while running and a lingering selection would only mislead
     LaunchedEffect(vm.running) {
         if (vm.running && selecting) exitSelect()
     }
 
-    // 完成通知要用；只在第一次点「开始压缩」时问一次，不在启动时打扰
+    // Needed for the finish notification; asked once on the first Start tap and never on launch
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -301,12 +304,12 @@ fun ProcessScreen(
     ) { uris: List<Uri> -> vm.add(uris) }
 
     fun apply(p: Params) {
-        // 切换输出格式时先结算质量：旧格式把当前值存回自己的槽，
-        // 新格式取它自己的槽值。JPG 与 WebP 同数值观感不一样，
-        // 共用一份会互相带跑（压完 WebP 切回 JPG 发现糊了）。
+        // Settle the quality before switching the output format: the old format stores the current value in its own slot
+        // and the new format reads its own slot. The same number looks different for JPG and WebP,
+        // so sharing one value drags them around, for example switching back to JPG after WebP looks blurry.
         val next = if (p.format != params.format) {
             prefs.setQuality(params.format, params.quality)
-            // 调用方同时改了质量（预设、重置）就尊重它，否则取新格式自己的槽值
+            // Respect a quality change made by the caller through a preset or reset, otherwise take the slot of the new format
             val q = if (p.quality != params.quality) p.quality else prefs.qualityFor(p.format)
             p.copy(quality = q)
         } else {
@@ -316,7 +319,7 @@ fun ProcessScreen(
         prefs.saveParams(next)
     }
 
-    /** 开始压缩 / 只重试失败项，统一从这里取当前设置 */
+    /** Single entry point for the current settings, used by start and by retry failures only */
     fun startRun(onlyFailed: Boolean) {
         runCatching {
             if (prefs.notifyDone &&
@@ -352,7 +355,7 @@ fun ProcessScreen(
         )
     }
 
-    // 删原文件：0=关闭，1=首次确认，2=有未完成项时的再次确认
+    // Delete originals: 0 = off, 1 = first confirmation, 2 = second confirmation when some items are unfinished
     var deleteAsk by remember { mutableIntStateOf(0) }
 
     fun doDeleteOriginals() {
@@ -360,39 +363,39 @@ fun ProcessScreen(
         vm.deleteOriginals { r ->
             val msg = when {
                 r.deleted == 0 && r.failed > 0 ->
-                    "删除失败：${r.failed} 个文件没删掉，检查「所有文件访问权限」"
-                r.deleted == 0 -> "没有可删除的原文件"
-                r.failed > 0 -> "已删除 ${r.deleted} 个原文件（${fmtSize(r.freed)}），${r.failed} 个失败"
-                else -> "已删除 ${r.deleted} 个原文件，释放 ${fmtSize(r.freed)}"
+                    s.deleteFail(r.failed)
+                r.deleted == 0 -> s.noDeletable
+                r.failed > 0 -> s.deletePartial(r.deleted, fmtSize(r.freed), r.failed)
+                else -> s.deleteDone(r.deleted, fmtSize(r.freed))
             }
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
 
     if (deleteAsk > 0) {
-        // 打开时取一次快照：对话框里不反复读盘，数字也不会随列表抖动
+        // Take one snapshot when opening so the dialog does not keep reading the disk and the numbers cannot jitter
         val targets = remember(deleteAsk) { vm.originalItems() }
         val bytes = targets.sumOf { it.srcSize }
-        // 未完成只算「这次真要删的」：别的待压项不在删除范围，没必要吓人
+        // Only count the items really deleted now: other pending items are out of scope and need no scary numbers
         val unfinished = remember(deleteAsk) {
             targets.count { it.state == ItemState.Pending || it.state == ItemState.Running }
         }
         if (deleteAsk == 1) {
             AlertDialog(
                 onDismissRequest = { deleteAsk = 0 },
-                title = { Text("删除原文件？") },
+                title = { Text(s.deleteAskTitle) },
                 text = {
                     Column {
-                        Text("将永久删除列表中 ${targets.size} 个原文件，共 ${fmtSize(bytes)}。")
+                        Text(s.deleteAskBody(targets.size, fmtSize(bytes)))
                         Text(
-                            "压缩结果仍在输出目录，不受影响；列表中这些文件会一并移除。此操作无法撤销。",
+                            s.deleteAskNote,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp)
                         )
                         if (!Storage.hasAllFilesAccess()) {
                             Text(
-                                "当前没有「所有文件访问权限」，删除可能失败。",
+                                s.deleteNoPerm,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.padding(top = 6.dp)
@@ -403,25 +406,25 @@ fun ProcessScreen(
                 confirmButton = {
                     TextButton(onClick = {
                         if (unfinished > 0) deleteAsk = 2 else doDeleteOriginals()
-                    }) { Text("继续", color = MaterialTheme.colorScheme.error) }
+                    }) { Text(s.continueBtn, color = MaterialTheme.colorScheme.error) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deleteAsk = 0 }) { Text("取消") }
+                    TextButton(onClick = { deleteAsk = 0 }) { Text(s.cancel) }
                 }
             )
         } else {
             AlertDialog(
                 onDismissRequest = { deleteAsk = 0 },
-                title = { Text("还有 $unfinished 个未完成") },
+                title = { Text(s.unfinishedTitle(unfinished)) },
                 text = {
                     Column {
                         Text(
-                            "其中 $unfinished 个文件还没压缩完成（排队或正在处理）。" +
-                                "删掉原图后不会有压缩结果，原图也无法恢复。"
+                            s.unfinishedBody(unfinished) +
+                                s.unfinishedNote
                         )
                         if (targets.size > unfinished) {
                             Text(
-                                "只有完成压缩的那 ${targets.size - unfinished} 个，输出目录里才有对应结果。",
+                                s.unfinishedNote2(targets.size - unfinished),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 6.dp)
@@ -431,11 +434,11 @@ fun ProcessScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { doDeleteOriginals() }) {
-                        Text("仍然删除", color = MaterialTheme.colorScheme.error)
+                        Text(s.deleteAnyway, color = MaterialTheme.colorScheme.error)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deleteAsk = 0 }) { Text("取消") }
+                    TextButton(onClick = { deleteAsk = 0 }) { Text(s.cancel) }
                 }
             )
         }
@@ -459,39 +462,39 @@ fun ProcessScreen(
     if (showEngineInfo) {
         AlertDialog(
             onDismissRequest = { showEngineInfo = false },
-            title = { Text("两种处理模式的区别") },
+            title = { Text(s.engineInfoTitle) },
             text = {
                 Column {
-                    Text("图压（app 自处理）", style = MaterialTheme.typography.titleSmall,
+                    Text(s.engineAppTitle, style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
-                    Text("· 自带 Rust 编码核心与独立 libwebp，完全离线可控\n" +
-                         "· 质量、最大尺寸、目标体积上限全部生效\n" +
-                         "· WebP 可调 method（m4/m6）、sharp_yuv、是否保留元数据\n" +
-                         "· 支持小图跳过、伪装后缀原地替换")
+                    Text(s.engineApp1 +
+                         s.engineApp2 +
+                         s.engineApp3 +
+                         s.engineApp4)
                     Spacer(Modifier.height(10.dp))
-                    Text("系统（Android 原生处理）", style = MaterialTheme.typography.titleSmall,
+                    Text(s.engineSysTitle, style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
-                    Text("· 全交给系统 ImageDecoder + Bitmap.compress\n" +
-                         "· 编码走手机自带的 Skia + libwebp，版本随系统、不受 app 控制\n" +
-                         "· 编码力度被系统固定为 method 3（最快档），且会写回 ICC\n" +
-                         "· 只认「质量」「最大尺寸」，目标体积上限忽略\n" +
-                         "· 无 method / sharp_yuv / 去元数据等细控\n" +
-                         "· 输出随选择：JPG / PNG / WEBP有损 / WEBP无损\n" +
-                         "· 同样支持小图跳过、伪装后缀原地替换")
+                    Text(s.engineSys1 +
+                         s.engineSys2 +
+                         s.engineSys3 +
+                         s.engineSys4 +
+                         s.engineSys5 +
+                         s.engineSys6 +
+                         s.engineSys7)
                     Spacer(Modifier.height(10.dp))
-                    Text("怎么选（精简结论）", style = MaterialTheme.typography.titleSmall,
+                    Text(s.engineHowTitle, style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
-                    Text("· 想更小体积、要细调 → 图压模式（去元数据是省体积大头；m6 再比 m4 小约 4%，但慢约 7 倍）\n" +
-                         "· 图省事、要兼容 → 系统模式（同「质量」下通常更大：系统锁 m3 还写 ICC，属正常非故障）\n" +
-                         "· 「质量」数字跨引擎不可比，别拿两边的 q 数值直接横比体积")
+                    Text(s.engineHow1 +
+                         s.engineHow2 +
+                         s.engineHow3)
                     Spacer(Modifier.height(10.dp))
-                    Text("注：目标体积上限是图压模式的独有能力；选系统模式时该项不生效。",
+                    Text(s.engineInfoNote,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showEngineInfo = false }) { Text("知道了") }
+                TextButton(onClick = { showEngineInfo = false }) { Text(s.gotIt) }
             }
         )
     }
@@ -531,10 +534,10 @@ fun ProcessScreen(
                     )
                 ) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("需要「所有文件访问权限」", style = MaterialTheme.typography.titleSmall)
+                        Text(s.needPermTitle, style = MaterialTheme.typography.titleSmall)
                         if (!compactMode) {
                             Text(
-                                "用于读取原图并写入你指定的输出目录。仅本机处理，应用不联网。",
+                                s.needPermBody,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
@@ -543,9 +546,9 @@ fun ProcessScreen(
                             Modifier.padding(top = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(onClick = { Storage.openAllFilesSettings(context) }) { Text("去授权") }
+                            Button(onClick = { Storage.openAllFilesSettings(context) }) { Text(s.grantAccess) }
                             OutlinedButton(onClick = { needPermission = !Storage.hasAllFilesAccess() }) {
-                                Text("已授权")
+                                Text(s.grantedLabel)
                             }
                         }
                     }
@@ -554,7 +557,7 @@ fun ProcessScreen(
 
             val scope = rememberCoroutineScope()
             val suggestion = if (prefs.smartSuggest) vm.suggestion else null
-            // 参数区自己就有近一屏高，等它整个滚出视野才需要「回顶」
+            // The parameter area is almost a full screen tall, so the back to top button only appears once it scrolls out of view
             val showBackToTop by remember {
                 derivedStateOf { listState.firstVisibleItemIndex > 0 && vm.items.isNotEmpty() }
             }
@@ -563,10 +566,10 @@ fun ProcessScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                // 末尾留出回顶按钮的位置，最后一行不会被压住
+                // Leave room for the back to top button so the last row is never covered
                 contentPadding = PaddingValues(bottom = 72.dp)
             ) {
-                // 压缩参数常驻列表顶部：跟列表一起滚走，不再占浮层、不再有展开入口
+                // The compression parameters stay at the top of the list and scroll away with it, with no overlay and no expand entry
                 item(key = "params") {
                     Column(
                         Modifier.fillMaxWidth()
@@ -577,7 +580,7 @@ fun ProcessScreen(
                                 suggestion,
                                 compact = compactMode,
                                 onApply = {
-                                    // 截图/图形：无损 WebP 比 PNG 小得多，像素还一模一样
+                                    // Screenshots and graphics: lossless WebP is far smaller than PNG with identical pixels
                                     prefs.webpMode = 2
                                     webpMode = 2
                                     apply(params.copy(format = 3, webpMode = 2))
@@ -595,8 +598,8 @@ fun ProcessScreen(
                                 prefs.engine = e
                                 Toast.makeText(
                                     context,
-                                    if (e == 0) "图压：app 自带编码器，质量/尺寸/体积/细控全生效"
-                                    else "系统：交给 Android 原生处理，仅质量/尺寸生效",
+                                    if (e == 0) s.engineDescApp
+                                    else s.engineDescSystem,
                                     Toast.LENGTH_LONG
                                 ).show()
                             },
@@ -608,7 +611,7 @@ fun ProcessScreen(
                                 if (on) {
                                     Toast.makeText(
                                         context,
-                                        "文件后缀名,伪装保持原样",
+                                        s.disguiseHint,
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }
@@ -618,7 +621,7 @@ fun ProcessScreen(
                                     if (vm.running) {
                                         Toast.makeText(
                                             context,
-                                            "压缩进行中，等这批跑完再删",
+                                            s.runningWaitDelete,
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     } else {
@@ -630,7 +633,7 @@ fun ProcessScreen(
                             onWebpModeChange = { m ->
                                 webpMode = m
                                 prefs.webpMode = m
-                                // 与设置页一致：自动档内置判别，智能提示成死开关，一并关掉
+                                // Same as the settings page: auto mode judges content, so the manual hint is dead and gets turned off too
                                 if (m == 3 && prefs.smartSuggest) prefs.smartSuggest = false
                             },
                             onApply = ::apply
@@ -644,10 +647,10 @@ fun ProcessScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 56.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("还没有选择图片", style = MaterialTheme.typography.titleMedium)
+                            Text(s.emptyList, style = MaterialTheme.typography.titleMedium)
                             val emptyHint = vm.message
                                 ?: if (compactMode) null
-                                else "点击下方「文件」从相册多选，或「文件夹」整目录导入"
+                                else s.emptyHintA
                             if (emptyHint != null) {
                                 Text(
                                     emptyHint,
@@ -660,10 +663,10 @@ fun ProcessScreen(
                             if (!compactMode) {
                                 Text(
                                     (if (multiSelect) {
-                                        "长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
+                                        s.emptyHintSortA
                                     } else {
-                                        "顶栏「排序」可自动排列"
-                                    }) + "\n当前：${if (engine == 0) "图压模式" else "系统模式"}（长按上方「图压/系统」看区别）",
+                                        s.emptyHintSortB
+                                    }) + s.emptyHintTail(if (engine == 0) s.modeTuya else s.modeSystem),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                     textAlign = TextAlign.Center,
@@ -673,7 +676,7 @@ fun ProcessScreen(
                         }
                     }
                 } else {
-                    // 上一批的结果摘要：只在跑完之后出现，不占运行时的位置
+                    // Summary of the previous batch: only shown after a run, so it never takes space while running
                     if (!vm.running) {
                         vm.lastResult?.let { r ->
                             item { ReportCard(r) }
@@ -689,7 +692,7 @@ fun ProcessScreen(
                             selecting = selecting,
                             selected = item.key in selected,
                             longPressEnabled = multiSelect && !vm.running,
-                            // 并发时逐张进度不成立（核心库进度是进程级单一值），关闭
+                            // Per image progress makes no sense with concurrency, since the core reports a single process wide value, so it is off
                             progressEnabled = itemProgress && !vm.parallelActive,
                             dragEnabled = selecting && !vm.running,
                             dragging = item.key == draggingKey,
@@ -704,7 +707,7 @@ fun ProcessScreen(
                                 if (rh > 0f) {
                                     val from = vm.items.indexOfFirst { it.key == item.key }
                                     if (from >= 0) {
-                                        // 累积位移换算成跨越的行数，一次只挪一行，手感稳
+                                        // Convert the accumulated offset into crossed rows and move one row at a time for a stable feel
                                         val step = (dragY.floatValue / rh).toInt()
                                         if (step != 0) {
                                             val to = (from + step).coerceIn(0, vm.items.lastIndex)
@@ -739,7 +742,7 @@ fun ProcessScreen(
                 }
             }
 
-                // 回顶：只在参数区滚走之后出现，位置避开底部的操作区
+                // Back to top: only after the parameter area scrolls away, placed clear of the bottom action area
                 if (showBackToTop) {
                     Surface(
                         onClick = { scope.launch { listState.animateScrollToItem(0) } },
@@ -754,7 +757,7 @@ fun ProcessScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Filled.KeyboardArrowUp,
-                                contentDescription = "回到顶部",
+                                contentDescription = s.backToTop,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -780,9 +783,9 @@ fun ProcessScreen(
 }
 
 /**
- * 顶栏：左标题、右清空，中间空档放实时状态。
- * 已选张数和完成信息都在这儿，底部操作区不再被结果文本顶高。
- * 多选模式下右侧换成「全选 / 反选 / 删除 / 取消」，中间显示已勾选张数。
+ * Top bar: title on the left, clear on the right, and live status in the gap between them.
+ * Selected count and completion data live here so the bottom action area is not pushed up by result text.
+ * In multi select mode the right side becomes select all, invert, delete and cancel, with the checked count in the middle.
  */
 @Composable
 private fun Header(
@@ -798,12 +801,13 @@ private fun Header(
     onSort: (SortMode) -> Unit,
     onRetry: () -> Unit
 ) {
+    val s = LocalStrings.current
     val result = vm.lastResult
     var sortExpanded by remember { mutableStateOf(false) }
     val status = when {
-        vm.stopping -> "中止中… ${vm.finished}/${vm.items.size}"
-        vm.running -> "处理中 ${vm.finished}/${vm.items.size}"
-        result != null -> result.line()
+        vm.stopping -> s.statusStopping(vm.finished, vm.items.size)
+        vm.running -> s.statusRunning(vm.finished, vm.items.size)
+        result != null -> result.line(s)
         else -> null
     }
 
@@ -814,7 +818,7 @@ private fun Header(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (!selecting) {
-            Text("图压", style = MaterialTheme.typography.headlineSmall)
+            Text(s.appTitle, style = MaterialTheme.typography.headlineSmall)
         }
         Column(
             modifier = Modifier.weight(1f).padding(start = if (selecting) 0.dp else 14.dp),
@@ -823,7 +827,7 @@ private fun Header(
             if (selecting) {
                 if (!compact || selectedCount > 0) {
                     Text(
-                        if (selectedCount > 0) "已选 $selectedCount 张" else "拖动右侧把手排序 · 勾选后删除",
+                        if (selectedCount > 0) s.selectedShort(selectedCount) else s.selectHintLong,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -833,7 +837,7 @@ private fun Header(
             } else {
                 if (vm.items.isNotEmpty()) {
                     Text(
-                        "已选 ${vm.items.size} 张",
+                        s.selectedN(vm.items.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -854,11 +858,11 @@ private fun Header(
         }
         if (selecting) {
             val barPad = PaddingValues(horizontal = 6.dp)
-            TextButton(onClick = onSelectAll, contentPadding = barPad) { Text("全选") }
-            TextButton(onClick = onInvertSelect, contentPadding = barPad) { Text("反选") }
+            TextButton(onClick = onSelectAll, contentPadding = barPad) { Text(s.selectAll) }
+            TextButton(onClick = onInvertSelect, contentPadding = barPad) { Text(s.invertSel) }
             TextButton(onClick = onDeleteSelected, enabled = selectedCount > 0, contentPadding = barPad) {
                 Text(
-                    "删除",
+                    s.delete,
                     color = if (selectedCount > 0) {
                         MaterialTheme.colorScheme.error
                     } else {
@@ -866,21 +870,21 @@ private fun Header(
                     }
                 )
             }
-            TextButton(onClick = onCancelSelect, contentPadding = barPad) { Text("取消") }
+            TextButton(onClick = onCancelSelect, contentPadding = barPad) { Text(s.cancel) }
         } else if (vm.items.isNotEmpty() && !vm.running) {
-            // 有失败项时给个「只重跑这些」的入口，省得整批返工
+            // Offer a retry only the failures entry when something failed, so the whole batch need not run again
             if (failedCount > 0) {
-                TextButton(onClick = onRetry) { Text("重试 $failedCount") }
+                TextButton(onClick = onRetry) { Text(s.retryN(failedCount)) }
             }
             Box {
-                TextButton(onClick = { sortExpanded = true }) { Text("排序") }
+                TextButton(onClick = { sortExpanded = true }) { Text(s.sortBtn) }
                 DropdownMenu(
                     expanded = sortExpanded,
                     onDismissRequest = { sortExpanded = false }
                 ) {
                     SortMode.entries.forEach { mode ->
                         DropdownMenuItem(
-                            text = { Text(mode.label) },
+                            text = { Text(mode.label(s)) },
                             onClick = {
                                 sortExpanded = false
                                 onSort(mode)
@@ -889,62 +893,63 @@ private fun Header(
                     }
                 }
             }
-            TextButton(onClick = vm::clear) { Text("清空") }
+            TextButton(onClick = vm::clear) { Text(s.clearBtn) }
         }
     }
 }
 
-private fun Result.line(): String = buildString {
-    if (cancelled) append("已中止　")
-    append("完成 $done")
-    if (skipped > 0) append(" · 跳过 $skipped")
-    if (failed > 0) append(" · 失败 $failed")
-    append(" · 省 ${fmtSize(savedBytes)}")
+private fun Result.line(s: Strings): String = buildString {
+    if (cancelled) append(s.reportCancelled)
+    append(s.reportDone(done))
+    if (skipped > 0) append(s.reportSkippedFrag(skipped))
+    if (failed > 0) append(s.reportFailedFrag(failed))
+    append(s.reportSavedFrag(fmtSize(savedBytes)))
 }
 
-/** 报告文本：给剪贴板用的纯文本，一行一眼能看清 */
-private fun Result.reportText(): String = buildString {
-    append("图压")
-    if (cancelled) append("（已中止）")
-    append("：完成 ")
+/** Report text: plain text for the clipboard, readable at a glance on one line */
+private fun Result.reportText(s: Strings): String = buildString {
+    append(s.appTitle)
+    if (cancelled) append(s.copyStopped)
+    append(s.copyDonePrefix)
     append(done)
-    append(" 张")
+    append(s.copyImageSuffix)
     if (skipped > 0) {
-        append("，跳过 ")
+        append(s.copySkippedPrefix)
         append(skipped)
     }
     if (failed > 0) {
-        append("，失败 ")
+        append(s.copyFailedPrefix)
         append(failed)
     }
     if (srcBytes > 0 && outBytes > 0) {
-        append("\n体积 ")
+        append(s.copySizePrefix)
         append(fmtSize(srcBytes))
         append(" → ")
         append(fmtSize(outBytes))
         append("（${ratioPct}%）")
     }
-    append("\n节省 ")
+    append(s.copySavedPrefix)
     append(fmtSize(savedBytes))
     if (elapsedMs > 0) {
-        append("，用时 ")
+        append(s.copyTookPrefix)
         append(String.format(Locale.US, "%.1f", elapsedMs / 1000.0))
-        append(" 秒")
+        append(s.copySecondsSuffix)
     }
     if (outDir.isNotEmpty()) {
-        append("\n输出目录 ")
+        append(s.copyOutDirPrefix)
         append(outDir)
     }
 }
 
 /**
- * 上一批的结果摘要。
+ * Summary of the previous batch.
  *
- * 顶部状态栏只有一行字，装不下「原始总量 / 输出总量 / 耗时」，
- * 这里补一份能对账的版本，并可一键复制出去。
+ * The top status bar has a single line and cannot hold source bytes, output bytes and elapsed time,
+ * so this adds a reconcilable version that can be copied in one tap.
  */
 @Composable
 private fun ReportCard(r: Result) {
+    val s = LocalStrings.current
     val clip = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -967,10 +972,10 @@ private fun ReportCard(r: Result) {
             Column(Modifier.weight(1f)) {
                 Text(
                     buildString {
-                        if (r.cancelled) append("已中止 · ")
-                        append("完成 ${r.done} 张")
-                        if (r.skipped > 0) append(" · 跳过 ${r.skipped}")
-                        if (r.failed > 0) append(" · 失败 ${r.failed}")
+                        if (r.cancelled) append(s.sumStopped)
+                        append(s.sumDone(r.done))
+                        if (r.skipped > 0) append(s.sumSkippedFrag(r.skipped))
+                        if (r.failed > 0) append(s.sumFailedFrag(r.failed))
                     },
                     style = MaterialTheme.typography.labelLarge
                 )
@@ -982,7 +987,7 @@ private fun ReportCard(r: Result) {
                             append(fmtSize(r.outBytes))
                             append("（${r.ratioPct}%）")
                         } else {
-                            append("省 ")
+                            append(s.sumSavedPrefix)
                             append(fmtSize(r.savedBytes))
                         }
                     },
@@ -992,7 +997,7 @@ private fun ReportCard(r: Result) {
                 )
                 if (r.elapsedMs > 0) {
                     Text(
-                        String.format(Locale.US, "用时 %.1f 秒", r.elapsedMs / 1000.0),
+                        s.sumTook(String.format(Locale.US, "%.1f", r.elapsedMs / 1000.0)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         modifier = Modifier.padding(top = 1.dp)
@@ -1001,17 +1006,18 @@ private fun ReportCard(r: Result) {
             }
             TextButton(
                 onClick = {
-                    clip.setText(AnnotatedString(r.reportText()))
+                    clip.setText(AnnotatedString(r.reportText(s)))
                     copied = true
                 }
-            ) { Text(if (copied) "已复制" else "复制") }
+            ) { Text(if (copied) s.copyDoneBtn else s.copyBtn) }
         }
     }
 }
 
-/** 格式建议条：只提示、不擅自改参数，用户点「应用」才切过去 */
+/** Format hint banner: it only advises and never changes parameters until the user taps Apply */
 @Composable
-private fun SuggestionBanner(s: Suggestion, compact: Boolean, onApply: () -> Unit) {
+private fun SuggestionBanner(sug: Suggestion, compact: Boolean, onApply: () -> Unit) {
+    val s = LocalStrings.current
     Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         shape = RoundedCornerShape(10.dp),
@@ -1023,50 +1029,51 @@ private fun SuggestionBanner(s: Suggestion, compact: Boolean, onApply: () -> Uni
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "检测到 ${s.graphicCount} 张截图/图形",
+                    s.suggestDetected(sug.graphicCount),
                     style = MaterialTheme.typography.labelLarge
                 )
                 if (!compact) {
                     Text(
-                        "这类图用无损更划算：体积更小，文字边缘不糊",
+                        s.suggestWhy,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            TextButton(onClick = onApply) { Text("应用") }
+            TextButton(onClick = onApply) { Text(s.apply) }
         }
     }
 }
 
-/** 对应 1.9 主界面的格式 / 质量 / 最大尺寸 / 最大文件大小。 */
+/** Mirrors the format, quality, max dimension and max file size of the main screen. */
 @Composable
 internal fun ParamsBody(
     params: Params,
     compact: Boolean = false,
     presets: List<Preset> = emptyList(),
     showActions: Boolean = true,
-    /** 预设编辑里不需要尺寸模式：预设固定按「宽×高」存 */
+    /** Preset editing needs no dimension mode: a preset always stores width and height */
     edgeModes: Boolean = true,
-    /** 编码引擎二选一；仅主页传入。预设编辑器不传，伪装左侧的引擎选择就不出现 */
+    /** Encoder choice, passed in from the home tab only. The preset editor omits it, so the engine picker left of the disguise switch is hidden */
     engine: Int = 0,
     onEngineChange: ((Int) -> Unit)? = null,
     onEngineLongClick: (() -> Unit)? = null,
-    /** 伪装后缀开关；仅主页传入。预设编辑器不传，标题右侧的开关就不出现 */
+    /** Disguise switch, passed in from the home tab only. The preset editor omits it, so the switch right of the title is hidden */
     keepOriginalExt: Boolean = false,
     onKeepOriginalExtChange: ((Boolean) -> Unit)? = null,
-    /** 删原文件入口；仅主页在列表里有文件夹导入的原图时传入 */
+    /** Delete originals entry, passed in from the home tab only when the list holds images imported from a folder */
     onDeleteOriginals: (() -> Unit)? = null,
-    /** WebP 编码模式；仅主页传入。预设编辑器不传，上面的快捷行就不会出现 */
+    /** WebP encoding mode, passed in from the home tab only. The preset editor omits it, so the quick row above is hidden */
     webpMode: Int = 0,
     onWebpModeChange: ((Int) -> Unit)? = null,
     onApply: (Params) -> Unit
 ) {
+    val s = LocalStrings.current
     var qualityText by remember { mutableStateOf(params.quality.toString()) }
     var wText by remember { mutableStateOf(if (params.maxW > 0) "${params.maxW}" else "") }
     var hText by remember { mutableStateOf(if (params.maxH > 0) "${params.maxH}" else "") }
     var kbText by remember { mutableStateOf(if (params.targetKB > 0) "${params.targetKB}" else "") }
-    // 长边/短边与百分比各记各的，来回切模式时不用重新输入
+    // The long edge, short edge and percent values are stored separately so switching modes back and forth loses no input
     var edgeText by remember {
         mutableStateOf(
             if (params.edgeMode in 1..2 && params.edgeValue > 0) "${params.edgeValue}" else "1920"
@@ -1080,12 +1087,12 @@ internal fun ParamsBody(
 
     val mode = if (edgeModes) params.edgeMode else 0
 
-    // 屏幕物理像素宽。缩到这个宽度后，在手机上放大看也不会更清楚，
-    // 再往上留像素纯属浪费体积。
+    // Physical screen width in pixels. Downscaling to this width already removes detail visible on a phone,
+    // so keeping more pixels only wastes bytes.
     val screenW = (LocalConfiguration.current.screenWidthDp * LocalDensity.current.density).roundToInt()
 
-    // 预设和智能建议会一次性覆盖整套参数，输入框必须跟着变。
-    // 只在「显示值与参数值不等价」时回写，用户正在输入时不会被打断光标。
+    // Presets and smart hints overwrite the whole parameter set, so the fields must follow.
+    // They are only written back when the shown value differs from the parameter, so the caret is not disturbed while typing.
     LaunchedEffect(params.quality) {
         if (qualityText.toIntOrNull() != params.quality) qualityText = params.quality.toString()
     }
@@ -1104,7 +1111,7 @@ internal fun ParamsBody(
             kbText = if (params.targetKB > 0) "${params.targetKB}" else ""
         }
     }
-    // 切模式时把该模式记着的值回填，避免「长边 1920」在框里显示成旧的宽高
+    // Refill the value remembered by the chosen mode, so a long edge of 1920 does not show the stale width and height
     LaunchedEffect(params.edgeMode) {
         when (params.edgeMode) {
             in 1..2 -> if (params.edgeValue > 0) edgeText = "${params.edgeValue}"
@@ -1113,7 +1120,7 @@ internal fun ParamsBody(
     }
 
     Column(Modifier.fillMaxWidth()) {
-        // 引擎二选一 + 伪装：单独一行，位于「输出格式」上方；仅主页传入回调时显示。
+        // Encoder picker plus disguise on their own row above the output format, shown only when the home tab passes the callbacks.
         if (onEngineChange != null || onKeepOriginalExtChange != null) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -1123,25 +1130,25 @@ internal fun ParamsBody(
                 if (onEngineChange != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         EngineChip(
-                            label = "图压",
+                            label = s.appTitle,
                             selected = engine == 0,
                             onClick = { onEngineChange(0) },
                             onLongClick = onEngineLongClick
                         )
                         EngineChip(
-                            label = "系统",
+                            label = s.engineSystem,
                             selected = engine == 1,
                             onClick = { onEngineChange(1) },
                             onLongClick = onEngineLongClick
                         )
                     }
                 }
-                // 伪装后缀：实际按目标格式编码，文件名仍保留原扩展名（.jpg 仍叫 .jpg），
-                // 用于把转换结果原地替换回原文件夹。预设编辑器不传回调 → 不显示。
+                // Disguised extension: encodes in the target format while the file keeps its original extension (.jpg stays .jpg),
+                // which lets the result replace the source inside the same folder. The preset editor passes no callback, so it is hidden.
                 if (onKeepOriginalExtChange != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 删原文件：红字、字号与「伪装」一致，外面套 TextButton 保证
-                        // 触控区是标准按钮尺寸（至少 48dp），不会因为字小点不中。
+                        // Delete originals: red text at the same size as Disguise, wrapped in a TextButton so the
+                        // touch target keeps the standard button size of at least 48dp and small text is still easy to hit.
                         if (onDeleteOriginals != null) {
                             TextButton(
                                 onClick = onDeleteOriginals,
@@ -1149,14 +1156,14 @@ internal fun ParamsBody(
                                 modifier = Modifier.heightIn(min = 40.dp)
                             ) {
                                 Text(
-                                    "删原文件",
+                                    s.deleteOriginals,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
                         }
                         Text(
-                            "伪装",
+                            s.disguise,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (keepOriginalExt) {
                                 MaterialTheme.colorScheme.primary
@@ -1175,14 +1182,14 @@ internal fun ParamsBody(
             }
             Spacer(Modifier.height(2.dp))
         }
-        // 输出格式：恢复标准两行结构——标题独占一行、四个按钮在下一行夹着，
-        // 避免标题与 Chip 同行时基线不齐、文字看起来歪。
-        Text("输出格式", style = MaterialTheme.typography.labelLarge)
+        // Output format: back to the standard two row layout, with the title on its own line and the four buttons on the next,
+        // which avoids the uneven baseline and crooked look of a title sharing a row with chips.
+        Text(s.labelOutFormat, style = MaterialTheme.typography.labelLarge)
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FORMAT_OPTIONS.forEach { (value, label) ->
+            formatOptions(s).forEach { (value, label) ->
                 FilterChip(
                     selected = params.format == value,
                     onClick = { onApply(params.copy(format = value)) },
@@ -1197,10 +1204,10 @@ internal fun ParamsBody(
 
         Spacer(Modifier.height(6.dp))
 
-        Text("最大文件大小", style = MaterialTheme.typography.labelLarge)
+        Text(s.labelMaxSize, style = MaterialTheme.typography.labelLarge)
         NumField(
             kbText,
-            "留空不限",
+            s.hintUnlimited,
             Modifier.fillMaxWidth().padding(top = 2.dp),
             "KB"
         ) { t ->
@@ -1209,7 +1216,7 @@ internal fun ParamsBody(
         }
         if (!compact) {
             Text(
-                "先降质量，仍超标才缩尺寸；仅对 JPG / WEBP 生效",
+                s.hintMaxSizeRule,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp)
@@ -1218,7 +1225,7 @@ internal fun ParamsBody(
 
         Spacer(Modifier.height(5.dp))
 
-        Text("图片质量", style = MaterialTheme.typography.labelLarge)
+        Text(s.labelQuality, style = MaterialTheme.typography.labelLarge)
         NumField(
             value = qualityText,
             hint = "80",
@@ -1238,7 +1245,7 @@ internal fun ParamsBody(
         }
         if (!compact) {
             Text(
-                "数值越高画质越好、体积越大",
+                s.hintQuality,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp)
@@ -1252,7 +1259,7 @@ internal fun ParamsBody(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "最大尺寸",
+                s.labelMaxDim,
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.weight(1f)
             )
@@ -1269,13 +1276,13 @@ internal fun ParamsBody(
         }
 
         when (mode) {
-            // 宽高分别限制：原来的行为，两个框各自留空表示该方向不限
+            // Separate width and height limits, the original behavior: an empty box means that direction is unlimited
             0 -> Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
-                NumField(wText, "宽度", Modifier.weight(1f)) { t ->
+                NumField(wText, s.labelWidth, Modifier.weight(1f)) { t ->
                     wText = t
                     onApply(params.copy(maxW = t.toIntOrNull()?.coerceAtLeast(0) ?: 0))
                 }
@@ -1285,16 +1292,16 @@ internal fun ParamsBody(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 3.dp)
                 )
-                NumField(hText, "高度", Modifier.weight(1f)) { t ->
+                NumField(hText, s.labelHeight, Modifier.weight(1f)) { t ->
                     hText = t
                     onApply(params.copy(maxH = t.toIntOrNull()?.coerceAtLeast(0) ?: 0))
                 }
             }
 
-            // 长边 / 短边：一个数就够，横竖图各自规矩
+            // Long edge and short edge: one number is enough, with the rule applied per orientation
             1, 2 -> NumField(
                 edgeText,
-                if (mode == 1) "长边像素" else "短边像素",
+                if (mode == 1) s.longEdgePx else s.shortEdgePx,
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 "px"
             ) { t ->
@@ -1304,7 +1311,7 @@ internal fun ParamsBody(
 
             else -> NumField(
                 pctText,
-                "百分比",
+                s.pctLabel,
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 "%"
             ) { t ->
@@ -1324,10 +1331,10 @@ internal fun ParamsBody(
         if (!compact) {
             Text(
                 when (mode) {
-                    1 -> "长边不超过该值，等比缩小；小图不会被放大"
-                    2 -> "短边不超过该值，等比缩小；适合统一缩略图尺寸"
-                    3 -> "按原图比例缩小到该百分比，100% 等于原尺寸"
-                    else -> "超过该尺寸的等比缩小，小图不会被放大；留空表示不限"
+                    1 -> s.dimHint1
+                    2 -> s.dimHint2
+                    3 -> s.dimHint3
+                    else -> s.dimHint4
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1338,10 +1345,10 @@ internal fun ParamsBody(
         if (showActions) {
             Spacer(Modifier.height(6.dp))
 
-            // 四个等宽按钮挤在一行，默认 24dp 的横向内边距会把字切掉，
-            // 收窄到 4dp，再让文字按可用宽度自动缩字号，长预设名也不会变成「屏…」
-            // vertical 收到 3dp（默认 8dp）：按钮自适应文字高度、整体变矮，
-            // 但用 contentPadding 而非固定 height，文字不会被裁切变形。
+            // Four equal width buttons share one row and the default 24dp horizontal padding would clip the text,
+            // so it narrows to 4dp and the text shrinks to fit, keeping long preset names from turning into an ellipsis
+            // Vertical padding drops to 3dp from the default 8dp so the buttons follow the text height and get shorter,
+            // while contentPadding instead of a fixed height keeps the text from being clipped or squashed.
             val btnPad = PaddingValues(horizontal = 4.dp, vertical = 3.dp)
             val btnAutoSize = TextAutoSize.StepBased(
                 minFontSize = 9.sp,
@@ -1358,7 +1365,7 @@ internal fun ParamsBody(
                         wText = ""
                         hText = ""
                         kbText = ""
-                        // 重置回到出厂默认：WEBP + 质量 80 + 不限尺寸
+                        // Reset returns to the factory defaults: WEBP with quality 80 and no size limit
                         onApply(
                             params.copy(
                                 quality = 80, maxW = 0, maxH = 0, targetKB = 0,
@@ -1369,10 +1376,10 @@ internal fun ParamsBody(
                     contentPadding = btnPad,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("重置", maxLines = 1, softWrap = false, autoSize = btnAutoSize)
+                    Text(s.resetBtn, maxLines = 1, softWrap = false, autoSize = btnAutoSize)
                 }
 
-                // 两个预设按钮，内容在设置里改；点一下整套参数覆盖过去
+                // Two preset buttons whose content is edited in settings; one tap overwrites the whole parameter set
                 presets.take(2).forEach { preset ->
                     OutlinedButton(
                         onClick = {
@@ -1394,8 +1401,8 @@ internal fun ParamsBody(
                     }
                 }
 
-                // 放在 1920 右边：一键把最大宽设成当前屏幕物理像素宽，
-                // 手机上看图再放大也没有额外细节，这之后的像素都是白留
+                // Placed right of 1920 to set the max width to the physical screen width in one tap,
+                // since zooming in on a phone reveals no extra detail and every pixel beyond that is wasted
                 OutlinedButton(
                     onClick = {
                         wText = screenW.toString()
@@ -1405,13 +1412,13 @@ internal fun ParamsBody(
                     contentPadding = btnPad,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("屏幕", maxLines = 1, softWrap = false, autoSize = btnAutoSize)
+                    Text(s.screenBtn, maxLines = 1, softWrap = false, autoSize = btnAutoSize)
                 }
             }
 
-            // WebP 编码模式快捷切换：仅「图压模式 + 输出 WEBP」时显示。
-            // 系统模式走 Android 原生 ImageDecoder + Bitmap.compress，无 method/sharp_yuv/
-            // 近无损/无损这些细控，webpMode 对它完全不生效，显示出来只会误导，故隐藏。
+            // WebP mode quick switch, shown only for Tuya mode with WEBP output.
+            // System mode goes through the native ImageDecoder and Bitmap.compress and has no method, sharp_yuv,
+            // near lossless or lossless controls, so webpMode has no effect there and showing it would only mislead.
             if (engine == 0 && params.format == 3 && onWebpModeChange != null) {
                 WebpModeChips(
                     selected = webpMode,
@@ -1424,14 +1431,15 @@ internal fun ParamsBody(
 }
 
 /**
- * 尺寸模式：宽×高 / 长边 / 短边 / 百分比。
+ * Dimension mode: width and height, long edge, short edge or percent.
  *
- * 做成四个小胶囊塞进「最大尺寸」标题右边，不额外占一整行——
- * 参数区已经够长了，再多一行会把列表挤下去。
+ * Four small capsules sit right of the max dimension title instead of taking a whole row,
+ * because the parameter area is already long and one more row would push the list down.
  */
 @Composable
 private fun EdgeModeChips(selected: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf("宽高", "长边", "短边", "%")
+    val s = LocalStrings.current
+    val labels = listOf(s.dimWH, s.dimLong, s.dimShort, "%")
     val cs = MaterialTheme.colorScheme
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         labels.forEachIndexed { i, label ->
@@ -1459,7 +1467,7 @@ private fun EdgeModeChips(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
-/** 参数输入框：只有一条底线，行高比 OutlinedTextField 矮一半，三个框并排时更紧凑。 */
+/** Parameter field: a single bottom line and half the height of an OutlinedTextField, which keeps three fields in a row compact. */
 @Composable
 private fun NumField(
     value: String,
@@ -1468,6 +1476,7 @@ private fun NumField(
     trailing: String? = null,
     onChange: (String) -> Unit
 ) {
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     val bring = remember { BringIntoViewRequester() }
     Column(modifier) {
@@ -1481,8 +1490,8 @@ private fun NumField(
             ),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            // 键盘弹起后面板被压矮，靠下的输入框会落到可视区外。
-            // 聚焦时主动滚进来，免得刚点开就被键盘埋掉。
+            // When the keyboard opens the panel shrinks and lower fields fall outside the visible area.
+            // Scrolling them into view on focus keeps them from being buried as soon as they are tapped.
             modifier = Modifier
                 .fillMaxWidth()
                 .bringIntoViewRequester(bring)
@@ -1542,6 +1551,7 @@ private fun ItemRow(
     onLongClick: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val s = LocalStrings.current
     val haptic = LocalHapticFeedback.current
     val bg = when {
         dragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
@@ -1599,14 +1609,14 @@ private fun ItemRow(
                     when (item.state) {
                         ItemState.Done -> {
                             append("  →  ${fmtSize(item.outSize)}  (${item.ratio}%)")
-                            // 成功项也可能带一句说明（EXIF/编辑记录这类「能用但有代价」的信息）
+                            // A successful item may still carry a note, such as EXIF or edit history information that works but costs something
                             item.note?.let { append("  ·  $it") }
                         }
                         ItemState.Skipped ->
-                            append("  →  ${item.note ?: "已跳过"}")
+                            append("  →  ${item.note ?: s.skipWord}")
                         ItemState.Failed ->
-                            append("  →  ${item.note ?: "失败"}")
-                        ItemState.Running -> append("  →  处理中…")
+                            append("  →  ${item.note ?: s.failWord}")
+                        ItemState.Running -> append(s.processingDots)
                         ItemState.Pending -> Unit
                     }
                 },
@@ -1618,14 +1628,14 @@ private fun ItemRow(
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
             )
-            // 慢图（>3s）才出进度条，秒过的小图不会闪一下
+            // Only slow images over 3 seconds get a progress bar, so quick ones never flicker
             if (item.state == ItemState.Running) {
                 ItemProgress(progressEnabled)
             }
         }
         if (dragEnabled) {
-            // 多选态：右侧拖动把手。pointerInput 用 key 无关的稳定配置，
-            // 位移交给外层换算成行跨越，避免把手因重组中断手势。
+            // Multi select mode: drag handle on the right. pointerInput uses a stable key free configuration
+            // and the offset is converted into crossed rows outside, so recomposition never interrupts the gesture.
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -1649,26 +1659,27 @@ private fun ItemRow(
             ) {
                 Icon(
                     painterResource(R.drawable.ic_drag_handle),
-                    contentDescription = "拖动排序",
+                    contentDescription = s.dragSortDesc,
                     modifier = Modifier.size(22.dp),
                     tint = if (dragging) MaterialTheme.colorScheme.primary
                            else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else if (item.state == ItemState.Pending) {
-            TextButton(onClick = onRemove) { Text("移除") }
+            TextButton(onClick = onRemove) { Text(s.removeBtn) }
         }
     }
 }
 
 /**
- * 单张进度：从这一行进入 Running 开始计时，超过 3 秒才显示。
+ * Per image progress: the timer starts when the row enters Running and the bar shows only after 3 seconds.
  *
- * 进度值来自核心库的阶段标记（解码/缩放/编码），丢给 JNI 轮询而不是回调，
- * 避免跨线程持有 JVM 引用。轮询间隔 200ms，开销可忽略。
+ * The value comes from the stage marker of the core library, decode, scale or encode, polled over JNI instead of a callback
+ * to avoid holding JVM references across threads. Polling every 200ms is practically free.
  */
 @Composable
 private fun ItemProgress(enabled: Boolean) {
+    val s = LocalStrings.current
     if (!enabled) return
     var tenths by remember { mutableIntStateOf(0) }
     var pct by remember { mutableIntStateOf(0) }
@@ -1705,17 +1716,18 @@ private fun ItemProgress(enabled: Boolean) {
     }
 }
 
-/** 全屏预览：黑底 Fit，点任意处或返回键关闭；解码限到 2048 长边，避免大图占满内存 */
+/** Full screen preview: black background and fit, closed by a tap or back, with decoding capped at a 2048 long edge to save memory */
 @Composable
 private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
+    val s = LocalStrings.current
     val context = LocalContext.current
     val outPath = item.outPath?.takeIf { compare && it.isNotBlank() }
 
     var before by remember(item.key) { mutableStateOf<Decoded?>(null) }
     var after by remember(item.key, outPath) { mutableStateOf<Decoded?>(null) }
-    // 分割线位置：0 = 全是输出，1 = 全是原图
+    // Divider position: 0 shows only the output and 1 shows only the original
     var frac by remember(item.key) { mutableFloatStateOf(0.5f) }
-    // 1:1 检视：缩放瑕疵（文字边缘、天空渐变）必须放到 100% 才看得出来
+    // 1:1 inspection: scaling artifacts such as text edges and sky gradients only show at 100 percent
     var zoom by remember(item.key) { mutableStateOf(false) }
     var panX by remember(item.key) { mutableFloatStateOf(0f) }
     var panY by remember(item.key) { mutableFloatStateOf(0f) }
@@ -1735,8 +1747,8 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if (split) {
                 Box(Modifier.fillMaxSize().padding(top = 56.dp, bottom = 16.dp)) {
-                    // 底层画原图，上层把输出图裁到分割线右侧——
-                    // 两张图尺寸/比例一致，所以边界严丝合缝
+                    // The original is drawn underneath and the output is clipped to the right of the divider,
+                    // and since both share the same size and ratio the seam is exact
                     Image(
                         bitmap = before!!.bmp,
                         contentDescription = item.name,
@@ -1753,7 +1765,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                     )
                     Image(
                         bitmap = after!!.bmp,
-                        contentDescription = "输出",
+                        contentDescription = s.outLabel,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
@@ -1785,7 +1797,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                         )
                         drawCircle(Color.White, 7.dp.toPx(), Offset(x, size.height / 2f))
                     }
-                    // 拖动：未放大时横向滑动改分割线；放大后单指平移看细节
+                    // Drag: horizontal swipes move the divider before zooming, and a single finger pans for detail after zooming
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -1814,9 +1826,9 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                                 }
                             }
                     )
-                    // 角标
+                    // Badges
                     Text(
-                        "原图",
+                        s.srcLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier
@@ -1824,7 +1836,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                             .padding(start = 16.dp, top = 4.dp)
                     )
                     Text(
-                        "输出 ${fmtSize(item.outSize)}",
+                        s.outSizeLabel(fmtSize(item.outSize)),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier
@@ -1852,8 +1864,8 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                 }
             }
 
-            // 非对比模式下整屏都是「点一下就关」；对比模式下拖动层自己处理点击，
-            // 这里再加一层会把拖动手势吃掉
+            // Outside comparison mode the whole screen closes on a tap, while in comparison mode the drag layer handles taps,
+            // so an extra layer here would swallow the drag gesture
             if (!split) {
                 Box(
                     Modifier
@@ -1882,7 +1894,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                     )
                     if (split) {
                         Text(
-                            "左右拖动对比 · ${item.metaLabel.ifEmpty { fmtSize(item.srcSize) }}",
+                            s.compareHint(item.metaLabel.ifEmpty { fmtSize(item.srcSize) }),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.6f),
                             maxLines = 1
@@ -1896,23 +1908,23 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                         panY = 0f
                     }
                 }) {
-                    Text(if (zoom) "适应" else "1:1", color = Color.White)
+                    Text(if (zoom) s.fitLabel else "1:1", color = Color.White)
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("关闭", color = Color.White)
+                    Text(s.close, color = Color.White)
                 }
             }
 
             if (before == null) {
                 Text(
-                    "正在加载…",
+                    s.loadingText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.7f),
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
 
-            // 底部一条事实栏：改前改后的像素与体积，比只看画面更能判断值不值
+            // One fact bar at the bottom shows pixels and bytes before and after, which judges value better than the picture alone
             before?.let { b ->
                 val a = after
                 Text(
@@ -1933,7 +1945,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
     }
 }
 
-/** 解码结果带上真实像素尺寸：预览里的「改前/改后」对比要能看到尺寸变化 */
+/** Decoded result carrying the real pixel size, so the before and after preview can show dimension changes */
 private class Decoded(val bmp: ImageBitmap, val w: Int, val h: Int)
 
 private fun decodePreview(context: Context, item: Item): Decoded? = runCatching {
@@ -1992,11 +2004,12 @@ private fun ActionBar(
     onPickFolder: () -> Unit,
     onStart: () -> Unit
 ) {
+    val s = LocalStrings.current
     val density = LocalDensity.current
-    // 一倍行高用列表项实测高度；列表还没量到时退回 56dp，空列表本来也无需清空。
+    // One row height uses the measured item height and falls back to 56dp before the list is measured, since an empty list needs no clear
     val swipePx = clearSwipePx.takeIf { it > 0f } ?: with(density) { 56.dp.toPx() }
-    // 键盘弹起时只有这一条操作区浮到键盘上方；底栏由 Scaffold 收起，不跟着挤。
-    // imePadding 放在 Surface 外，浮起来后下方露的是页面背景，像一条悬浮工具条。
+    // Only this action bar floats above the keyboard; Scaffold hides the bottom bar instead of squeezing it.
+    // imePadding sits outside the Surface so the page background shows below when floating, which reads like a floating toolbar.
     Surface(
         modifier = Modifier.imePadding(),
         color = MaterialTheme.colorScheme.surface,
@@ -2006,7 +2019,7 @@ private fun ActionBar(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
 
-                // 进度只在跑的时候出现，不参与常态布局
+                // Progress appears only while running and takes no part in the normal layout
                 if (vm.running) {
                     val total = vm.items.size.coerceAtLeast(1)
                     LinearProgressIndicator(
@@ -2015,7 +2028,7 @@ private fun ActionBar(
                     )
                 }
 
-                // 参数摘要条已移除，这排按钮直接顶到分割线下，高度全给列表
+                // The parameter summary bar is gone, so this row of buttons sits right under the divider and the list gets the full height
                 Row(
                     Modifier.fillMaxWidth().padding(top = if (vm.running) 12.dp else 0.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2025,18 +2038,18 @@ private fun ActionBar(
                             onClick = vm::cancel,
                             enabled = !vm.stopping,
                             modifier = Modifier.weight(1f).height(40.dp)
-                        ) { Text(if (vm.stopping) "中止中…" else "中止") }
-                        // 一张两亿像素的图能卡半分钟，整体中止太浪费已完成的部分，
-                        // 单独跳过当前这张更实用。但并行时核心库的跳过是进程级单一标志，
-                        // 无法只作用于某一张（会误伤同时在跑的其它图），故并发时隐藏。
+                        ) { Text(if (vm.stopping) s.stoppingEn else s.stopBtn) }
+                        // A 200 megapixel image can stall for half a minute, so aborting everything wastes finished work,
+                        // and skipping the current image is more useful. With concurrency the core skip is a single process wide flag
+                        // that cannot target one image without harming others running at the same time, so it is hidden then.
                         if (!vm.parallelActive && !vm.stopping) {
                             OutlinedButton(
                                 onClick = vm::skipCurrent,
                                 modifier = Modifier.weight(1f).height(40.dp)
-                            ) { Text("跳过本张") }
+                            ) { Text(s.skipThis) }
                         }
                     } else {
-                        // 添加来源一分为二：左半相册多选，右半整目录递归导入
+                        // The add sources split in two: the left half picks from the gallery, the right half imports a whole folder recursively
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -2047,8 +2060,8 @@ private fun ActionBar(
                                     MaterialTheme.colorScheme.outline,
                                     RoundedCornerShape(percent = 50)
                                 )
-                                // 按住「文件/文件夹」上滑超过一倍行高，松手清空列表。
-                                // 普通点按不超过 touch slop，仍交给内部 clickable 打开选择器。
+                                // Holding Files or Folder and swiping up more than one row height clears the list on release.
+                                // A normal tap stays under the touch slop and still reaches the inner clickable that opens the picker.
                                 .pointerInput(vm.running, vm.items.size, swipePx) {
                                     var upward = 0f
                                     var armed = false
@@ -2085,7 +2098,7 @@ private fun ActionBar(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "文件",
+                                    s.srcFiles,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -2104,7 +2117,7 @@ private fun ActionBar(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "文件夹",
+                                    s.folderLabel,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -2115,14 +2128,14 @@ private fun ActionBar(
                             onClick = onStart,
                             enabled = vm.items.isNotEmpty(),
                             modifier = Modifier.weight(1f).height(40.dp)
-                        ) { Text("开始压缩") }
+                        ) { Text(s.startCompress) }
                     }
                 }
 
-                // 上滑清空是新手势，列表非空时给一行常驻说明，避免被当成列表自己消失。
+                // Swipe up to clear is a new gesture, so a permanent hint appears while the list is not empty to keep it from looking like a glitch.
                 if (!vm.running && vm.items.isNotEmpty() && !compact) {
                     Text(
-                        "按住「文件 / 文件夹」上滑一行松手：清空当前列表",
+                        s.swipeClearHint,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp)
@@ -2131,7 +2144,7 @@ private fun ActionBar(
 
                 if (needPermission && !compact) {
                     Text(
-                        "未授权时写入可能失败",
+                        s.noPermWarn,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 8.dp)

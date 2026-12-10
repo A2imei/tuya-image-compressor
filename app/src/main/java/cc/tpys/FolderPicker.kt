@@ -30,28 +30,30 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 
 /**
- * 可导入的扩展名。
+ * Importable extensions.
  *
- * HEIC/AVIF 自本条起支持：系统解码（Android 9 / 12 起保证）后交核心编码，
- * 所以不再排除。这里仍是白名单而不是「除了视频都收」——
- * 目录里混着 .nomedia、缩略图缓存、工程文件的概率很高。
+ * HEIC and AVIF are supported since this version: the system decodes them, which is
+ * guaranteed from Android 9 and 12, and the core encodes the pixels, so they are no
+ * longer excluded. The list stays a whitelist rather than "anything but video",
+ * because folders are full of .nomedia files, thumbnail caches and project files.
  */
 private val IMAGE_EXT = setOf(
     "jpg", "jpeg", "png", "webp", "bmp", "gif", "jfif",
     "heic", "heif", "avif", "hif"
 )
 
-/** 一次导入的上限，和相册多选的 200 张对齐不必太小，但防止误选整个相册卡死 */
+/** Per import limit, aligned with the 200 gallery picks and high enough to avoid mistakes. */
 private const val MAX_IMPORT = 2000
 
-/** 目录浏览的最大递归深度，防止符号链接绕圈 */
+/** Recursion depth cap so symbolic links cannot loop. */
 private const val MAX_DEPTH = 8
 
 /**
- * 文件夹导入：自绘目录浏览器。
+ * Folder import: a self drawn directory browser.
  *
- * 有全盘权限后不需要 SAF 的 tree Uri，直接读文件系统即可，
- * 这样不引 documentfile 依赖，选完能拿到真实路径，读取也不再经过 ContentResolver。
+ * With full storage access the SAF tree URI is unnecessary and the filesystem can be
+ * read directly, which avoids the documentfile dependency and yields real paths that
+ * later reads use without a ContentResolver round trip.
  */
 @Composable
 fun FolderPickerDialog(
@@ -59,11 +61,13 @@ fun FolderPickerDialog(
     onDismiss: () -> Unit,
     onPick: (List<File>, File) -> Unit
 ) {
+    val s = LocalStrings.current
     val root = remember { Environment.getExternalStorageDirectory() }
-    // 记住上次导入的目录，直接落在那里；权限失效或目录被删则退回存储根目录
+    // Open the last import folder; when access was lost or it was deleted, fall back
+    // to the storage root
     val start = remember {
-        val s = startDir
-        if (s != null && s.isDirectory && s.canRead()) s else root
+        val d = startDir
+        if (d != null && d.isDirectory && d.canRead()) d else root
     }
     var current by remember { mutableStateOf(start) }
     var children by remember { mutableStateOf(listDirs(start)) }
@@ -77,7 +81,7 @@ fun FolderPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择文件夹") },
+        title = { Text(s.pickerTitle) },
         text = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -90,7 +94,7 @@ fun FolderPickerDialog(
                         modifier = Modifier.weight(1f)
                     )
                     if (current.absolutePath != root.absolutePath) {
-                        TextButton(onClick = { open(root) }) { Text("根目录") }
+                        TextButton(onClick = { open(root) }) { Text(s.pickerRoot) }
                     }
                 }
                 HorizontalDivider(
@@ -100,7 +104,7 @@ fun FolderPickerDialog(
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
                     val parent = current.parentFile
                     if (parent != null && parent.absolutePath != current.absolutePath) {
-                        item { DirRow("上一级", true) { open(parent) } }
+                        item { DirRow(s.pickerUp, true) { open(parent) } }
                     }
                     items(children, key = { it.absolutePath }) { d ->
                         DirRow(d.name, false) { open(d) }
@@ -108,7 +112,7 @@ fun FolderPickerDialog(
                     if (children.isEmpty()) {
                         item {
                             Text(
-                                "此目录下没有子文件夹",
+                                s.pickerNoSubdirs,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp)
@@ -130,14 +134,14 @@ fun FolderPickerDialog(
             Button(onClick = {
                 val files = collectImages(current)
                 if (files.isEmpty()) {
-                    hint = "该文件夹及其子目录里没有可处理的图片"
+                    hint = s.pickerNoImages
                 } else {
                     onPick(files, current)
                 }
-            }) { Text("导入此文件夹") }
+            }) { Text(s.pickerImport) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
         }
     )
 }
@@ -173,9 +177,9 @@ private fun DirRow(name: String, isParent: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * 自然排序：连续数字段按数值比较，其余按字典序。
- * 避免 file10 因字典序插到 file2 前面（file2 < file10 < file100）。
- * 调用方已 lowercase，这里按大小写敏感比较即可。
+ * Natural ordering: digit runs compare by value, everything else by code point, so
+ * file10 does not sort before file2 (file2 < file10 < file100). Callers lowercase
+ * already, so a case sensitive comparison is fine here.
  */
 internal fun naturalCompare(a: String, b: String): Int {
     var i = 0
@@ -192,7 +196,7 @@ internal fun naturalCompare(a: String, b: String): Int {
             val nb = b.substring(j, eb).trimStart('0').ifEmpty { "0" }
             if (na.length != nb.length) return na.length.compareTo(nb.length)
             if (na != nb) return na.compareTo(nb)
-            // 数值相同则前导零少的在前（file1 < file01）
+            // Equal value: fewer leading zeros wins, so file1 < file01
             if (ea - i != eb - j) return (ea - i).compareTo(eb - j)
             i = ea
             j = eb
@@ -212,7 +216,7 @@ private fun listDirs(dir: File): List<File> =
             .sortedWith { a, b -> naturalCompare(a.name.lowercase(), b.name.lowercase()) }
     }.getOrDefault(emptyList())
 
-/** 广度优先收集图片，超出上限即停 */
+/** Collects images breadth first and stops at the limit. */
 private fun collectImages(dir: File): List<File> {
     val out = ArrayList<File>()
     val queue = ArrayDeque<Pair<File, Int>>()

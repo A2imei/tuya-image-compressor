@@ -1,6 +1,6 @@
 [target.aarch64-linux-android]
-# Android 16+ 设备（Pixel 8/9、骁龙 8 Gen3 及以上）使用 16KB 内存页，
-# .so 若按 4KB 对齐会在这些机型上 dlopen 失败。必须显式声明 16KB。
+# Android 16+ devices (Pixel 8/9, Snapdragon 8 Gen3 and up) use 16 KB memory pages.
+# A 4 KB aligned .so fails to dlopen on them, so 16 KB must be declared explicitly.
 rustflags = [
     "-C", "link-arg=-Wl,-z,max-page-size=16384",
     "-C", "link-arg=-Wl,-z,common-page-size=16384",

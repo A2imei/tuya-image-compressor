@@ -5,83 +5,85 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.math.roundToInt
 
-/** 压缩参数。对应 1.9 主界面上的四项：格式、质量、最大尺寸、最大文件大小。 */
+/** Compression parameters: the format, quality, max size and max file size of the main screen. */
 data class Params(
-    /** 编码引擎：0=图压(Rust 自处理) / 1=系统(Android 原生 API) */
+    /** Encoding engine: 0 = Tuya core (Rust), 1 = system (Android platform APIs). */
     val engine: Int = 0,
     val quality: Int = 80,
-    /** 最大宽度，0 = 不限 */
+    /** Max width, 0 = unlimited. */
     val maxW: Int = 0,
-    /** 最大高度，0 = 不限 */
+    /** Max height, 0 = unlimited. */
     val maxH: Int = 0,
-    /** 目标体积上限 KB，0 = 不限。仅对有损格式生效 */
+    /** Target file size in KB, 0 = unlimited. Lossy formats only. */
     val targetKB: Int = 0,
-    /** 0 跟随输入 / 1 JPG / 2 PNG / 3 WEBP（默认 WEBP：同画质下体积最小） */
+    /** 0 follow input / 1 JPG / 2 PNG / 3 WebP (WebP by default: smallest at equal quality). */
     val format: Int = 3,
-    /** 保留 EXIF 元数据，默认关：与浏览器 canvas 编码路径一致，体积更小 */
+    /** Keep EXIF metadata; off by default, which matches the browser canvas path and saves size. */
     val keepExif: Boolean = false,
-    /** PNG 输出后跑 oxipng 二次无损压缩 */
+    /** Run oxipng as a second lossless pass over PNG output. */
     val optPng: Boolean = true,
-    /** WebP 编码模式：0 有损(quality) / 1 近无损(near-lossless) / 2 无损 */
+    /** WebP encoding mode: 0 lossy(quality) / 1 near-lossless / 2 lossless / 3 auto. */
     val webpMode: Int = 0,
-    /** WebP 编码力度：4=均衡 / 6=最强搜索（实测慢约 7 倍，体积约再小 4%）。与 sharpYuv 独立 */
+    /** WebP effort: 4 = balanced, 6 = strongest search (about 7x slower, 4% smaller). */
     val webpMethod: Int = 4,
-    /** sharp_yuv：RGB→YUV 更精确、画质更好，体积可能略增；仅有损档生效 */
+    /** sharp_yuv: more accurate RGB to YUV, better edges, possibly larger; lossy only. */
     val sharpYuv: Boolean = false,
-    /** 保留 ICC 色彩配置，默认关：去元数据是省体积大头；广色域照片需手动开 */
+    /** Keep the ICC profile; off by default because metadata is a large share of the size. */
     val keepIcc: Boolean = false,
-    /** 尺寸模式：0 宽×高 / 1 长边 / 2 短边 / 3 百分比 */
+    /** Size mode: 0 width x height / 1 long edge / 2 short edge / 3 percentage. */
     val edgeMode: Int = 0,
-    /** 长边、短边的像素值，或百分比（1–99）。只在 edgeMode != 0 时使用 */
+    /** Long edge, short edge value or percentage (1-99). Used only when edgeMode != 0. */
     val edgeValue: Int = 0,
-    /** 转 WebP 时，原 JPG/PNG 小于 50KB 就跳过：原图已被压得很狠，再转只会二次损失 */
+    /** Skip converting JPG or PNG under 50 KB to WebP: they are already squeezed hard. */
     val skipSmallWebp: Boolean = false
 ) {
-    val formatLabel: String
-        get() = when (format) {
-            1 -> "JPG"
-            2 -> if (optPng) "PNG·oxipng" else "PNG"
-            3 -> when (webpMode) {
-                2 -> "WEBP 无损"
-                1 -> "WEBP 近无损"
-                // 自动档逐张判别，截图/插图会走近无损而忽略 sharp_yuv，
-                // 所以这里不显示「锐」——否则会让人误以为它生效了（实测开关哈希相同）
-                3 -> buildString {
-                    append("WEBP 自动")
-                    if (webpMethod >= 6) append("·m6")
-                }
-                else -> buildString {
-                    append("WEBP")
-                    if (webpMethod >= 6) append("·m6")
-                    if (sharpYuv) append("·锐")
-                }
+    fun formatLabel(s: Strings): String = when (format) {
+        1 -> "JPG"
+        2 -> if (optPng) "PNG·oxipng" else "PNG"
+        3 -> when (webpMode) {
+            2 -> s.webpLossless
+            1 -> s.webpNearLossless
+            // Auto mode classifies per image, and screenshots take near-lossless, which
+            // ignores sharp_yuv, so "sharp" is not shown here: it would claim an effect
+            // that does not happen (measured: identical output hash either way).
+            3 -> buildString {
+                append(s.webpAuto)
+                if (webpMethod >= 6) append("·m6")
             }
-            else -> "跟随输入"
+            else -> buildString {
+                append("WEBP")
+                if (webpMethod >= 6) append("·m6")
+                if (sharpYuv) append(s.sharpSuffix)
+            }
         }
+        else -> s.formatFollowInput
+    }
 
-    val sizeLabel: String
-        get() = when (edgeMode) {
-            1 -> if (edgeValue > 0) "长边 ≤$edgeValue" else "原尺寸"
-            2 -> if (edgeValue > 0) "短边 ≤$edgeValue" else "原尺寸"
-            3 -> if (edgeValue in 1..100) "$edgeValue%" else "原尺寸"
-            else -> when {
-                maxW > 0 && maxH > 0 -> "≤${maxW}×${maxH}"
-                maxW > 0 -> "宽 ≤$maxW"
-                maxH > 0 -> "高 ≤$maxH"
-                else -> "原尺寸"
-            }
+    fun sizeLabel(s: Strings): String = when (edgeMode) {
+        1 -> if (edgeValue > 0) s.sizeLongEdge(edgeValue) else s.sizeOriginal
+        2 -> if (edgeValue > 0) s.sizeShortEdge(edgeValue) else s.sizeOriginal
+        3 -> if (edgeValue in 1..100) s.sizePercent(edgeValue) else s.sizeOriginal
+        else -> when {
+            maxW > 0 && maxH > 0 -> s.sizeBox(maxW, maxH)
+            maxW > 0 -> s.sizeWidth(maxW)
+            maxH > 0 -> s.sizeHeight(maxH)
+            else -> s.sizeOriginal
         }
+    }
 
     /**
-     * 把「长边 / 短边 / 百分比」换算成核心库认识的宽高上限。
+     * Turns "long edge / short edge / percentage" into the width and height caps the
+     * core understands.
      *
-     * 长边模式不必看原图：等比缩放后长边 ≤v 等价于宽 ≤v 且 高 ≤v。
-     * 短边与百分比要先知道原图尺寸，所以按每张图各自算——
-     * 同一套参数下，横图竖图各缩各的，这才是这两个模式的本来意思。
+     * The long edge mode needs no source size: after a proportional downscale,
+     * "long edge <= v" equals "width <= v and height <= v". The short edge and
+     * percentage modes need the source dimensions, so they resolve per image, which
+     * is what those two modes mean: a landscape and a portrait image each scale
+     * against their own shape.
      */
     fun resolve(srcW: Int, srcH: Int): Params {
         if (edgeMode == 0) return this
-        // 读不到尺寸就别瞎猜，按不限处理（宁可不动也不要缩错）
+        // Without a readable size, treat it as unlimited: no resize beats a wrong one
         if (srcW <= 0 || srcH <= 0) return copy(maxW = 0, maxH = 0)
         return when (edgeMode) {
             1 -> if (edgeValue > 0) copy(maxW = edgeValue, maxH = edgeValue) else copy(maxW = 0, maxH = 0)
@@ -113,9 +115,10 @@ data class Params(
     }
 
     /**
-     * 按当前参数推算「缩放后」的像素尺寸，仅用于输出文件名的 {w}/{h} 占位符。
-     * 与核心库缩放规则一致：先套边模式，再按宽/高上限等比收；
-     * 读不到源尺寸时返回 0,0，模板里对应位置留空而不是瞎编一个数。
+     * Computes the size after resizing for the {w} and {h} placeholders of the output
+     * name. Matches the core rules: apply the edge mode, then shrink proportionally to
+     * the width and height caps. An unknown source size returns 0,0 so the template
+     * leaves the field empty instead of inventing a number.
      */
     fun outSize(srcW: Int, srcH: Int): IntArray {
         if (srcW <= 0 || srcH <= 0) return intArrayOf(0, 0)
@@ -133,22 +136,20 @@ data class Params(
         return intArrayOf(w, h)
     }
 
-    fun summary(): String =
+    fun summary(s: Strings): String =
         buildString {
-            append(formatLabel)
-            // 只有纯无损(模式2)下质量与体积上限都不起作用；近无损仍吃质量
+            append(formatLabel(s))
+            // Only pure lossless (mode 2) ignores both quality and the size limit;
+            // near-lossless still uses quality.
             val lossless = format == 3 && webpMode == 2
-            if (!lossless) {
-                append(" · 质量 ")
-                append(quality)
-            }
+            if (!lossless) append(s.summaryQuality(quality))
             append(" · ")
-            append(sizeLabel)
-            if (targetKB > 0 && !lossless) append(" · ≤${targetKB}KB")
+            append(sizeLabel(s))
+            if (targetKB > 0 && !lossless) append(s.summaryTarget(targetKB))
         }
 }
 
-/** 参数预设：按钮名 + 一整套压缩参数，点按钮就整体覆盖当前参数 */
+/** Preset: a button name plus a full parameter set; tapping it replaces the current one. */
 data class Preset(
     val name: String,
     val quality: Int = 80,
@@ -157,11 +158,11 @@ data class Preset(
     val targetKB: Int = 0,
     val format: Int = 3
 ) {
-    /** 预设只描述参数本身，无损开关是全局设置，这里按「未开启」显示纯格式名 */
-    fun summary(): String =
-        Params(quality, maxW, maxH, targetKB, format, optPng = false).summary()
+    /** A preset describes parameters only, so it is shown without global switches. */
+    fun summary(s: Strings): String =
+        Params(quality, maxW, maxH, targetKB, format, optPng = false).summary(s)
 
-    /** 套用到当前参数上，保留全局的 EXIF 开关。预设固定是「宽×高」模式 */
+    /** Applies the preset, keeping global switches such as EXIF. Presets use size mode 0. */
     fun applyTo(base: Params): Params = base.copy(
         quality = quality,
         maxW = maxW,
@@ -176,13 +177,14 @@ data class Preset(
 val DEFAULT_PRESET_1 = Preset("1280", maxW = 1280)
 val DEFAULT_PRESET_2 = Preset("1920", maxW = 1920)
 
-/** 设置项持久化。键名与旧版语义对齐，便于日后迁移。 */
+/** Setting storage. Key names follow the old semantics so a migration stays simple. */
 class Prefs(context: Context) {
 
+    private val appContext = context.applicationContext
     private val sp = context.getSharedPreferences("tuya", Context.MODE_PRIVATE)
 
     init {
-        // 旧版只有「长边上限」，升级后搬到宽高两个独立字段
+        // The old build had a single "max edge" that becomes two independent fields
         if (sp.contains(KEY_MAX_EDGE) && !sp.contains(KEY_MAX_W)) {
             val v = sp.getInt(KEY_MAX_EDGE, 0)
             sp.edit()
@@ -191,31 +193,31 @@ class Prefs(context: Context) {
                 .remove(KEY_MAX_EDGE)
                 .apply()
         }
-        // 旧版把格式存过盘，清掉，避免下次启动读回「原格式」
+        // The old build persisted the format; drop it so a restart starts from WebP again
         if (sp.contains(KEY_FORMAT)) sp.edit().remove(KEY_FORMAT).apply()
-        // 旧版只有一个质量值，升级后拆成 JPG / WEBP 两份，旧值作为共同起点
+        // The old build had one quality value; split it into JPG and WebP from that value
         if (sp.contains(KEY_QUALITY) && !sp.contains(KEY_Q_JPG)) {
             val q = sp.getInt(KEY_QUALITY, 80).coerceIn(1, 100)
             sp.edit().putInt(KEY_Q_JPG, q).putInt(KEY_Q_WEBP, q).apply()
         }
-        // 旧版 WebP 无损布尔开关升级为三档模式：原 true → 模式2（纯无损）
+        // The old lossless boolean becomes the three level mode: true maps to mode 2
         if (sp.contains(KEY_WEBP_LOSSLESS) && !sp.contains(KEY_WEBP_MODE)) {
             val wasLossless = sp.getBoolean(KEY_WEBP_LOSSLESS, false)
             sp.edit().putInt(KEY_WEBP_MODE, if (wasLossless) 2 else 0).apply()
         }
     }
 
-    /** JPG（以及 PNG 以外的有损输出）用的质量 */
+    /** Quality for JPG and any lossy output other than PNG. */
     var qualityJpeg: Int
         get() = sp.getInt(KEY_Q_JPG, 80)
         set(v) = sp.edit().putInt(KEY_Q_JPG, v.coerceIn(1, 100)).apply()
 
-    /** WebP 用的质量。同数值下观感与 JPG 不同，所以单独存一份 */
+    /** Quality for WebP: the same number looks different from JPG, so it is stored apart. */
     var qualityWebp: Int
         get() = sp.getInt(KEY_Q_WEBP, 80)
         set(v) = sp.edit().putInt(KEY_Q_WEBP, v.coerceIn(1, 100)).apply()
 
-    /** 该输出格式对应的质量。PNG 无损、原格式跟随输入，都归到 JPG 这一档 */
+    /** Quality for an output format. PNG is lossless and "original" follows the input, so both use JPG. */
     fun qualityFor(format: Int): Int = if (format == 3) qualityWebp else qualityJpeg
 
     fun setQuality(format: Int, v: Int) {
@@ -226,7 +228,7 @@ class Prefs(context: Context) {
         get() = qualityFor(format)
         set(v) = setQuality(format, v)
 
-    /** 尺寸模式：0 宽×高 / 1 长边 / 2 短边 / 3 百分比 */
+    /** Size mode: 0 width x height / 1 long edge / 2 short edge / 3 percentage. */
     var edgeMode: Int
         get() = sp.getInt(KEY_EDGE_MODE, 0)
         set(v) = sp.edit().putInt(KEY_EDGE_MODE, v.coerceIn(0, 3)).apply()
@@ -248,9 +250,9 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putInt(KEY_TARGET_KB, v.coerceAtLeast(0)).apply()
 
     /**
-     * 输出格式。刻意不持久化：每次冷启动都回到 WEBP。
-     * 重写的是「一键图压」这种随手用的工具，格式是常驻默认值，
-     * 上次临时改成的「原格式」不该在下次开 App 时还粘着。
+     * Output format, deliberately not persisted: every cold start returns to WebP.
+     * This is a one tap tool where the format is a standing default, so a temporary
+     * switch to "original" must not stick to the next launch.
      */
     var format: Int
         get() = sessionFormat
@@ -258,87 +260,87 @@ class Prefs(context: Context) {
             sessionFormat = v.coerceIn(0, 3)
         }
 
-    /** 输出文件名：0 沿用源文件名 / 1 追加随机字符 / 2 追加日期时间 / 3 按模板。
-     * 对应 1.9 的「输出文件名」三档，模板是后加的第四档。
-     */
+    /** Output name mode: 0 keep the source name / 1 random suffix / 2 time stamp / 3 template. */
     var suffixMode: Int
         get() = sp.getInt(KEY_SUFFIX, 0)
         set(v) = sp.edit().putInt(KEY_SUFFIX, v.coerceIn(0, 3)).apply()
 
-    /** 自定义命名模板：{name} {w} {h} {date} {time} {ext}，仅 suffixMode=3 使用 */
+    /** Custom naming template: {name} {w} {h} {date} {time} {ext}, used when suffixMode is 3. */
     var outNameTemplate: String
         get() = sp.getString(KEY_OUT_TEMPLATE, "") ?: ""
         set(v) = sp.edit().putString(KEY_OUT_TEMPLATE, v).apply()
 
-    /** 智能规则（JSON 数组）。空列表 = 关闭，行为与无规则一致 */
+    /** Smart rules as a JSON array. An empty list disables them and matches the plain path. */
     var rules: List<Rule>
         get() = RuleStore.decode(sp.getString(KEY_RULES, null))
         set(v) = sp.edit().putString(KEY_RULES, RuleStore.encode(v)).apply()
 
-    /** 覆盖输出目录里的同名文件；关掉则自动加 (1)(2) */
+    /** Overwrite same named files in the output folder; when off, (1)(2) is appended. */
     var overwrite: Boolean
         get() = sp.getBoolean(KEY_OVERWRITE, true)
         set(v) = sp.edit().putBoolean(KEY_OVERWRITE, v).apply()
 
     /**
-     * 伪装后缀：实际按目标格式编码，但输出文件保留原扩展名（.jpg 仍叫 .jpg）。
-     * 用于把转换后的文件原地替换回原文件夹——路径、文件名都不变，只有内容是新格式。
+     * Disguised extension: encode the target format but keep the original extension,
+     * so a .jpg stays .jpg. Used to replace files in place with converted content.
      */
     var keepOriginalExt: Boolean
         get() = sp.getBoolean(KEY_KEEP_ORIGINAL_EXT, false)
         set(v) = sp.edit().putBoolean(KEY_KEEP_ORIGINAL_EXT, v).apply()
 
-    /** 列表左侧缩略图。关掉后列表更紧凑，也不再为每张图解码一次 */
+    /** Thumbnails on the left of each row. Off makes the list denser and skips decoding. */
     var showThumb: Boolean
         get() = sp.getBoolean(KEY_SHOW_THUMB, true)
         set(v) = sp.edit().putBoolean(KEY_SHOW_THUMB, v).apply()
 
     /**
-     * 批量压缩并行加速，默认开。
+     * Parallel acceleration for batch compression, on by default.
      *
-     * 开：小图最多 4 张同时编码，实测约 3 倍速；按小→中→大分档，档位之间串行
-     *    （大图要等小图那批跑完）。代价是内存峰值成倍上涨（约 30MB/MP/路），
-     *    且真有两张以上同时跑时，「逐张进度」「跳过本张」会被隐藏。
-     * 关：逐张串行，最省内存、行为最可预期，慢图还能单独跳过。
-     * 内存吃紧或遇到闪退的老机器可以关掉。
+     * On: up to four small images encode at once, measured about 3x faster, tiered
+     * small, medium, large with tiers running serially, so large images wait for the
+     * small batch. The price is a multiplied memory peak, near 30 MB per megapixel per
+     * lane, and the per image progress and "skip this one" disappear while two or more
+     * images really run together.
+     * Off: strictly serial, least memory, most predictable, slow images can be skipped.
+     * Turn it off on memory constrained or crash prone devices.
      */
     var parallel: Boolean
         get() = sp.getBoolean(KEY_PARALLEL, true)
         set(v) = sp.edit().putBoolean(KEY_PARALLEL, v).apply()
 
-    /** 点击列表项全屏预览原图 */
+    /** Tapping a row opens the source image full screen. */
     var tapPreview: Boolean
         get() = sp.getBoolean(KEY_TAP_PREVIEW, true)
         set(v) = sp.edit().putBoolean(KEY_TAP_PREVIEW, v).apply()
 
-    /** 长按列表项进入多选删除 */
+    /** Long pressing a row starts multi select deletion. */
     var multiSelect: Boolean
         get() = sp.getBoolean(KEY_MULTI_SELECT, true)
         set(v) = sp.edit().putBoolean(KEY_MULTI_SELECT, v).apply()
 
-    /** 单张处理超过 3 秒时，在行内显示进度与耗时 */
+    /** Show progress and elapsed time inside a row once an image runs longer than three seconds. */
     var itemProgress: Boolean
         get() = sp.getBoolean(KEY_ITEM_PROGRESS, true)
         set(v) = sp.edit().putBoolean(KEY_ITEM_PROGRESS, v).apply()
 
-    /** PNG 输出后用 oxipng 再压一遍（纯无损） */
+    /** Run oxipng over PNG output as a second lossless pass. */
     var optPng: Boolean
         get() = sp.getBoolean(KEY_OPT_PNG, true)
         set(v) = sp.edit().putBoolean(KEY_OPT_PNG, v).apply()
 
-    /** WebP 编码模式：0 有损 / 1 近无损 / 2 无损 / 3 自动(按内容判别) */
+    /** WebP mode: 0 lossy / 1 near-lossless / 2 lossless / 3 auto (content based). */
     var webpMode: Int
         get() = sp.getInt(KEY_WEBP_MODE, 0)
         set(v) = sp.edit().putInt(KEY_WEBP_MODE, v.coerceIn(0, 3)).apply()
 
-    /** 编码引擎：0=图压(Rust 自处理) / 1=系统(Android 原生)。默认图压 */
+    /** Encoding engine: 0 = Tuya core (Rust), 1 = system (Android platform). Core by default. */
     var engine: Int
         get() = if (sp.getInt(KEY_ENGINE, 0) == 1) 1 else 0
         set(v) = sp.edit().putInt(KEY_ENGINE, if (v == 1) 1 else 0).apply()
 
     /**
-     * WebP 编码力度：4=均衡 / 6=最强搜索。只认这两档。
-     * 迁移：旧版开过「强力压缩」的用户首次升级时映射到 6。
+     * WebP effort: 4 balanced, 6 strongest search; only those two exist.
+     * Migration: users of the old "strong compression" switch map to 6.
      */
     var webpMethod: Int
         get() = if (sp.contains(KEY_WEBP_METHOD)) {
@@ -346,7 +348,7 @@ class Prefs(context: Context) {
         } else if (sp.getBoolean(KEY_STRONG_COMPRESS, false)) 6 else 4
         set(v) = sp.edit().putInt(KEY_WEBP_METHOD, if (v >= 6) 6 else 4).apply()
 
-    /** sharp_yuv：画质更好、体积可能略增；仅有损档生效。旧强压用户首次升级映射为开。 */
+    /** sharp_yuv: better edges, possibly larger output, lossy only. Old strong users map to on. */
     var sharpYuv: Boolean
         get() = if (sp.contains(KEY_SHARP_YUV)) {
             sp.getBoolean(KEY_SHARP_YUV, false)
@@ -356,87 +358,88 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean(KEY_SHARP_YUV, v).apply()
 
     /**
-     * 转 WebP 时，原 JPG/PNG 小于 50KB 就跳过转换、原样复制到输出目录。
-     * 这么小的图本身已被高度压缩，再转只是二次损失。默认开启。
+     * When converting to WebP, a JPG or PNG under 50 KB is copied instead of converted.
+     * Such images are already squeezed, so re-encoding only loses quality. On by default.
      */
     var skipSmallWebp: Boolean
         get() = sp.getBoolean(KEY_SKIP_SMALL_WEBP, true)
         set(v) = sp.edit().putBoolean(KEY_SKIP_SMALL_WEBP, v).apply()
 
-    /** 列表项显示原图尺寸与格式 */
+    /** Show the source dimensions and format in the list. */
     var showMeta: Boolean
         get() = sp.getBoolean(KEY_SHOW_META, true)
         set(v) = sp.edit().putBoolean(KEY_SHOW_META, v).apply()
-    /** 简洁模式：隐藏主页说明性小字，默认关，保留操作、状态与结果数据。 */
+
+    /** Compact mode: hide explanatory small print on the home screen, keeping actions and data. */
     var compactMode: Boolean
         get() = sp.getBoolean(KEY_COMPACT_MODE, false)
         set(v) = sp.edit().putBoolean(KEY_COMPACT_MODE, v).apply()
 
-
-    /** 预览里左右对比原图与输出 */
+    /** Compare source and output side by side in the preview. */
     var comparePreview: Boolean
         get() = sp.getBoolean(KEY_COMPARE, true)
         set(v) = sp.edit().putBoolean(KEY_COMPARE, v).apply()
 
-    /** 输出到「输出目录/批次时间」子目录 */
+    /** Write into an output folder per batch time. */
     var batchDir: Boolean
         get() = sp.getBoolean(KEY_BATCH_DIR, false)
         set(v) = sp.edit().putBoolean(KEY_BATCH_DIR, v).apply()
 
-    /** 按图片类型给出格式建议（截图/图形 → 无损，照片 → 有损） */
+    /** Suggest a format from the image kind: screenshots and graphics lossless, photos lossy. */
     var smartSuggest: Boolean
         get() = sp.getBoolean(KEY_SMART_SUGGEST, true)
         set(v) = sp.edit().putBoolean(KEY_SMART_SUGGEST, v).apply()
 
-    /** 压缩完成后是否发通知；默认开，保持原有行为。 */
+    /** Post a notification when a batch finishes; on by default to keep the old behaviour. */
     var notifyDone: Boolean
         get() = sp.getBoolean(KEY_NOTIFY_DONE, true)
         set(v) = sp.edit().putBoolean(KEY_NOTIFY_DONE, v).apply()
 
-    /** 只问一次通知权限，别每次点开始都弹 */
+    /** Ask for the notification permission once instead of on every start. */
     var notifAsked: Boolean
         get() = sp.getBoolean(KEY_NOTIF_ASKED, false)
         set(v) = sp.edit().putBoolean(KEY_NOTIF_ASKED, v).apply()
 
-    /** 保留 ICC 色彩配置：广色域照片（Display P3）不加会明显发灰 */
+    /** Keep the ICC profile: wide gamut photos look washed out without it. */
     var keepIcc: Boolean
         get() = sp.getBoolean(KEY_KEEP_ICC, false)
         set(v) = sp.edit().putBoolean(KEY_KEEP_ICC, v).apply()
 
-    /** 导入时跳过动图（GIF / 动态 WebP）：重编码只会留下第一帧 */
+    /** Skip animated images (GIF, animated WebP) at import: re-encoding keeps one frame. */
     var skipAnimated: Boolean
         get() = sp.getBoolean(KEY_SKIP_ANIM, true)
         set(v) = sp.edit().putBoolean(KEY_SKIP_ANIM, v).apply()
 
-    /** 导入时跳过 Ultra HDR / HDR gainmap 照片：重编码会丢掉整个 HDR 层 */
+    /** Skip Ultra HDR and gainmap photos at import: re-encoding drops the whole HDR layer. */
     var skipHdr: Boolean
         get() = sp.getBoolean(KEY_SKIP_HDR, true)
         set(v) = sp.edit().putBoolean(KEY_SKIP_HDR, v).apply()
 
     var outDir: String
-        get() = sp.getString(KEY_OUT_DIR, null) ?: Storage.defaultOutDir().absolutePath
+        get() = sp.getString(KEY_OUT_DIR, null)
+            ?: Storage.defaultOutDir(AppStrings.of(appContext)).absolutePath
         set(v) = sp.edit().putString(KEY_OUT_DIR, v).apply()
 
     var keepAlive: Boolean
         get() = sp.getBoolean(KEY_KEEP_ALIVE, true)
         set(v) = sp.edit().putBoolean(KEY_KEEP_ALIVE, v).apply()
 
-    /** 保留拍摄信息（时间、机型、GPS）。关掉可再省一点体积 */
+    /** Keep capture info (time, model, GPS). Turning it off saves a little more size. */
     var keepExif: Boolean
         get() = sp.getBoolean(KEY_KEEP_EXIF, false)
         set(v) = sp.edit().putBoolean(KEY_KEEP_EXIF, v).apply()
 
-    /** 底栏是否显示文字：true = 图标+文字，false = 仅图标 */
+    /** Bottom bar labels: true shows icon and text, false shows icons only. */
     var barLabel: Boolean
         get() = sp.getBoolean(KEY_BAR_LABEL, true)
         set(v) = sp.edit().putBoolean(KEY_BAR_LABEL, v).apply()
 
-    /** 主题模式：0 跟随系统 / 1 浅色 / 2 深色 */
+    /** Theme mode: 0 follow system / 1 light / 2 dark. */
     var themeMode: Int
         get() = sp.getInt(KEY_THEME_MODE, THEME_SYSTEM)
         set(v) = sp.edit().putInt(KEY_THEME_MODE, v.coerceIn(0, 2)).apply()
 
-    /** 配色方案 id：默认「经典蓝」= 图压原有配色 */
+    /** Palette id, "classic" by default, which is the original look. */
     var paletteId: String
         get() = sp.getString(KEY_PALETTE_ID, "classic") ?: "classic"
         set(v) = sp.edit().putString(KEY_PALETTE_ID, v).apply()
@@ -473,12 +476,12 @@ class Prefs(context: Context) {
             .apply()
     }
 
-    /** 上次导入图片的文件夹，下次打开目录浏览器直接定位过去 */
+    /** Folder of the last import, so the next directory browse opens there. */
     var inputDir: String?
         get() = sp.getString(KEY_INPUT_DIR, null)
         set(v) = sp.edit().putString(KEY_INPUT_DIR, v).apply()
 
-    /** 压缩参数面板里的两个预设按钮 */
+    /** The two preset buttons of the compression panel. */
     var preset1: Preset
         get() = decodePreset(sp.getString(KEY_PRESET_1, null), DEFAULT_PRESET_1)
         set(v) = sp.edit().putString(KEY_PRESET_1, encodePreset(v)).apply()
@@ -490,7 +493,7 @@ class Prefs(context: Context) {
     fun outDirFile(): File = File(outDir)
 
     private companion object {
-        /** 本次运行的格式选择，进程被杀即回到 WEBP */
+        /** Format choice of this run; a killed process returns to WebP. */
         private var sessionFormat = 3
 
         const val KEY_QUALITY = "quality"
@@ -521,12 +524,14 @@ class Prefs(context: Context) {
         const val KEY_MULTI_SELECT = "multi_select"
         const val KEY_ITEM_PROGRESS = "item_progress"
         const val KEY_OPT_PNG = "opt_png"
-        const val KEY_WEBP_LOSSLESS = "webp_lossless" // 旧版布尔开关，已迁移到 webpMode，保留常量仅为兼容读取
+        // Legacy boolean, migrated into webpMode; kept so an old value can still be read
+        const val KEY_WEBP_LOSSLESS = "webp_lossless"
         const val KEY_WEBP_MODE = "webp_mode"
         const val KEY_ENGINE = "engine"
         const val KEY_WEBP_METHOD = "webp_method"
         const val KEY_SHARP_YUV = "sharp_yuv"
-        const val KEY_STRONG_COMPRESS = "strong_compress" // 旧版强压开关，已迁移到 webp_method/sharp_yuv，保留仅为兼容读取
+        // Legacy strong compression switch, migrated into webp_method and sharp_yuv
+        const val KEY_STRONG_COMPRESS = "strong_compress"
         const val KEY_SKIP_SMALL_WEBP = "skip_small_webp"
         const val KEY_SHOW_META = "show_meta"
         const val KEY_COMPACT_MODE = "compact_mode"

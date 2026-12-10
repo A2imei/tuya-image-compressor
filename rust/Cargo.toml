@@ -14,24 +14,24 @@ path = "src/bin/tuya-cli.rs"
 
 [dependencies]
 jni = "0.21"
-# JPEG 解码 + 编码：mozjpeg 带 DCT 缩放解码与 trellis 量化
+# JPEG decode and encode: mozjpeg with DCT scaled decoding and trellis quantization
 mozjpeg = "0.10"
-# 其余格式（png/webp）走 image，关掉默认特性避免拖入 tiff/gif。
-# 特意不开 jpeg：JPEG 解码全程由 mozjpeg 负责（含 JPEG→WebP/PNG 转格式），
-# 否则 image 会额外拉进一套 zune-jpeg，so 白多约 144KB。
+# Other formats (png/webp) go through image with default features off to avoid tiff/gif.
+# jpeg is deliberately disabled: mozjpeg handles all JPEG decoding (including JPEG to WebP/PNG),
+# otherwise image pulls in a second zune-jpeg and the .so grows by about 144 KB.
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
-# 高质量缩放，内部走 SIMD。
-# 6.2.0 对我们用的 API 零改动；对照 5.5.0 逐一 diff 过 NEON 源文件，
-# 实质改动为 0（6.0 只是把 std:: 搬成 core:: 以支持 no_std），
-# 手机端画质/速度/体积均不变，只顺手带上 #63/#65 等 bug 修复。
+# High quality resizing, SIMD internally.
+# 6.2.0 changes nothing in the API we use; diffing NEON sources against 5.5.0 showed no
+# functional change (6.0 only moved std:: to core:: for no_std), so quality, speed and size
+# on device stay the same while #63/#65 and other bug fixes come along.
 fast_image_resize = { version = "6.2", features = ["image"] }
-# WebP 有损 / 无损编码：直接绑 libwebp-sys 0.14.4（内嵌 libwebp 1.6.0）。
-# 原先用 webp 0.3.x，但它死绑 libwebp-sys ^0.9.3（libwebp 1.3.1），semver 挡着升不上去；
-# 现改为直接 FFI，封装放在 src/webp_enc.rs，参数与行为保持不变。
+# WebP lossy and lossless encoding: raw binding to libwebp-sys 0.14.4 (bundles libwebp 1.6.0).
+# The old webp 0.3.x pinned libwebp-sys ^0.9.3 (libwebp 1.3.1) and semver blocked the upgrade,
+# so this is direct FFI with the wrapper in src/webp_enc.rs and unchanged parameters.
 libwebp-sys = "0.14.4"
-# PNG 二次无损优化：比 image 自带的 deflate 多试几种滤波器与调色板归并
+# Second lossless PNG pass: tries more filters and palette merging than the built-in deflate
 oxipng = { version = "10.2.1", default-features = false }
-# PNG 的 iCCP 块要求 zlib 压缩；oxipng 已经把它编进产物，直接复用不增体积
+# PNG iCCP blocks require zlib compression; oxipng already ships it, so reuse it for free
 libdeflater = "1"
 
 [profile.release]
@@ -39,6 +39,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = "symbols"
-# 刻意不用 panic="abort"：mozjpeg 用 unwind 捕获 libjpeg 的致命错误，
-# abort 模式下遇到损坏的 JPEG 会直接杀掉整个进程（整批任务全丢）。
+# panic="abort" is deliberately avoided: mozjpeg uses unwind to catch libjpeg fatal errors,
+# and abort would kill the whole process on a corrupt JPEG, losing the entire batch.
 panic = "unwind"

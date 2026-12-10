@@ -7,35 +7,40 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 /**
- * 「系统模式」编解码：完全交给 Android 原生 API，不碰 app 的 Rust 核心。
+ * "System mode" encoding: the Android platform APIs do all the work, with the Rust
+ * core left untouched.
  *
- * 与 [ImageBridge]（图压模式）并行的一条链路，产出同构的 [Result]。
- * 设计取舍：
- * - 解码统一走 ImageDecoder(ByteBuffer)：字节已在 Compressor 里读好，HEIF/AVIF/
- *   JPG/PNG/WEBP 系统都能解，且自动按 EXIF 转正；动图只取首帧（原本就 gated）。
- * - 编码走 Bitmap.compress：JPG→JPEG、PNG→PNG、WEBP 有损→WEBP_LOSSY、
- *   WEBP 近无损/无损→WEBP_LOSSLESS（lossless 档 quality 被系统忽略，语义一致）。
- * - 质量与最大尺寸生效；目标体积上限在系统模式忽略（系统 API 无此能力）。
- * - 没有 method / sharp_yuv / 去元数据这些细控——这正是与图压模式的对比点。
+ * A second path next to [ImageBridge] (the Tuya mode) that produces the same [Result]
+ * shape. Design trade-offs:
+ * - Decoding goes through ImageDecoder(ByteBuffer): the bytes are read in Compressor
+ *   already and the system handles HEIF, AVIF, JPG, PNG and WebP, rotating by EXIF on
+ *   its own; an animated image yields its first frame, which is gated earlier anyway.
+ * - Encoding goes through Bitmap.compress: JPG to JPEG, PNG to PNG, lossy WebP to
+ *   WEBP_LOSSY and near-lossless or lossless WebP to WEBP_LOSSLESS, where the system
+ *   ignores quality, matching the intended semantics.
+ * - Quality and max size apply; the target file size does not, because the platform
+ *   has no such switch.
+ * - No method, sharp_yuv or metadata stripping: those fine controls are exactly what
+ *   the comparison against the Tuya mode is about.
  */
 object SystemCodec {
 
-    /** 与 ImageBridge.Outcome 同构，便于 Compressor 复用同一套写出逻辑 */
+    /** Mirrors ImageBridge.Outcome so Compressor can share the same write path. */
     sealed interface Outcome {
         data class Ok(val bytes: ByteArray, val ext: String) : Outcome
-        data class Fail(val reason: String) : Outcome
+        data class Fail(val reason: Note) : Outcome
     }
 
-    /** 解码后的像素上限（24MP RGBA≈96MB），超了先按面积降采样再解 */
+    /** Decoded pixel cap (24 MP RGBA is about 96 MB); larger images downsample first. */
     private const val MAX_DECODE_PIXELS = 24_000_000
 
     /**
-     * 系统编解码一张图。
+     * Encodes one image with the platform APIs.
      *
-     * @param bytes 源文件字节（uri/path 已由 Compressor 读好）
-     * @param srcW/srcH 原图像素尺寸（读文件头得到），用于宽高/短边换算；0 表示未知
-     * @param p 压缩参数（engine=1 时调用）
-     * @param fallbackExt 输入格式，跟随原格式时用它决定输出格式
+     * @param bytes source bytes, already read by Compressor from the URI or path
+     * @param srcW/source height from the header, used by the size modes; 0 means unknown
+     * @param p compression parameters, used when engine is 1
+     * @param fallbackExt input format, which decides the output when format is "follow input"
      */
     fun compress(
         bytes: ByteArray,
@@ -52,15 +57,15 @@ object SystemCodec {
             decoder.setUnpremultipliedRequired(true)
             decW = info.size.width
             decH = info.size.height
-            // 用 ImageDecoder 实际读到的尺寸换算；文件头尺寸(srcW/srcH)可能是 0
+            // Scale from the size ImageDecoder really read; the header size may be 0
             val baseW = if (decW > 0) decW else srcW
             val baseH = if (decH > 0) decH else srcH
             val rp = p.resolve(baseW, baseH)
-            val s = scaleFor(decW, decH, rp)
-            if (s < 1.0) {
+            val scale = scaleFor(decW, decH, rp)
+            if (scale < 1.0) {
                 decoder.setTargetSize(
-                    (decW * s).roundToInt().coerceAtLeast(1),
-                    (decH * s).roundToInt().coerceAtLeast(1)
+                    (decW * scale).roundToInt().coerceAtLeast(1),
+                    (decH * scale).roundToInt().coerceAtLeast(1)
                 )
             }
         }
@@ -68,7 +73,8 @@ object SystemCodec {
         val outFormat = resolveFormat(p, fallbackExt)
         val (compressFormat, quality, ext) = when (outFormat) {
             1 -> Triple(Bitmap.CompressFormat.JPEG, p.quality, "jpg")
-            2 -> Triple(Bitmap.CompressFormat.PNG, 100, "png") // PNG 无损，quality 被忽略
+            // PNG is lossless, so quality is ignored
+            2 -> Triple(Bitmap.CompressFormat.PNG, 100, "png")
             3 -> if (p.webpMode == 1 || p.webpMode == 2) {
                 Triple(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, "webp")
             } else {
@@ -81,12 +87,12 @@ object SystemCodec {
             }
         }
 
-        // ARGB_8888 才能编 JPEG；系统解码可能是其它 config
+        // JPEG requires ARGB_8888; the system decoder may return another config
         val encodable = if (compressFormat == Bitmap.CompressFormat.JPEG &&
             bitmap.config != Bitmap.Config.ARGB_8888
         ) {
             val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                ?: throw IllegalStateException("像素格式转换失败")
+                ?: throw NoteException(Note.of(NoteKey.ProcessError, "pixel format conversion failed"))
             bitmap.recycle()
             copy
         } else bitmap
@@ -95,21 +101,21 @@ object SystemCodec {
         val ok = encodable.compress(compressFormat, quality.coerceIn(0, 100), bos)
         encodable.recycle()
         if (!ok || bos.size() == 0) {
-            Outcome.Fail("系统编码失败：该格式本机不支持")
+            Outcome.Fail(Note.of(NoteKey.SystemEncodeFailed))
         } else {
             Outcome.Ok(bos.toByteArray(), ext)
         }
     } catch (t: Throwable) {
         val raw = t.message.orEmpty()
-        val hint = when {
+        val note = when {
             raw.contains("out of memory", true) || raw.contains("oom", true) ->
-                "系统解码内存不足，试试降低最大尺寸"
-            else -> "系统处理失败：${raw.ifBlank { t.javaClass.simpleName }}"
+                Note.of(NoteKey.SystemDecodeOom)
+            else -> Note.of(NoteKey.SystemFailed, raw.ifBlank { t.javaClass.simpleName })
         }
-        Outcome.Fail(hint)
+        Outcome.Fail(note)
     }
 
-    /** 输出格式码 → 系统格式。0=跟随输入由 fallbackExt 决定 */
+    /** Output format code to platform format; 0 follows the input via fallbackExt. */
     private fun resolveFormat(p: Params, fallbackExt: String): Int = when (p.format) {
         1 -> 1
         2 -> 2
@@ -121,7 +127,7 @@ object SystemCodec {
         }
     }
 
-    /** 与 HeifReader.scaleFor 同逻辑：先按最大宽高，再按像素闸门兜底 */
+    /** Same logic as HeifReader.scaleFor: max width and height first, then the pixel gate. */
     private fun scaleFor(w: Int, h: Int, p: Params): Double {
         if (w <= 0 || h <= 0) return 1.0
         var s = 1.0

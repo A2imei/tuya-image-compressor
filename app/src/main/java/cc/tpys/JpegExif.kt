@@ -1,30 +1,30 @@
 package cc.tpys
 
 /**
- * 把 EXIF 搬进编码后的 JPEG。
+ * Moves EXIF into the encoded JPEG.
  *
- * HEIC / AVIF 是先解码成像素、再交给核心库编码的，这条路径上没有原始文件字节，
- * 核心侧的 keep_exif 拿不到 APP1，于是「保留 EXIF」对 HEIC 一直是空转。
- * 这里在 Kotlin 侧补一刀：编码完成后再把容器的 TIFF 段插回去，
- * GPS、镜头、拍摄时间、光圈这些信息对 HEIC 也就跟着保住了。
+ * HEIC and AVIF are decoded to pixels first and then encoded by the core, so this path never holds the original file bytes
+ * and keep_exif on the core side finds no APP1, which left keep EXIF a no op for HEIC.
+ * This file closes the gap on the Kotlin side by inserting the TIFF segment of the container after encoding,
+ * so GPS, lens, capture time and aperture survive for HEIC as well.
  *
- * 只处理 JPEG：PNG/WebP 的 EXIF 写法各不相同，宁可不写，也不写一段
- * 解析器认不出来的东西。
+ * Only JPEG is handled: PNG and WebP write EXIF differently, and writing a block that parsers do not recognize
+ * would be worse than writing nothing.
  */
 object JpegExif {
 
-    /** 插一串 APP1/Exif；结构不对、装不下就返回 null（调用方原样用编码结果）。 */
+    /** Inserts an APP1 Exif block and returns null when the structure is wrong or does not fit, so the caller keeps the encoded bytes. */
     fun splice(jpeg: ByteArray, tiff: ByteArray): ByteArray? {
         if (tiff.size < 8) return null
         if (jpeg.size < 4) return null
         if (jpeg[0] != 0xFF.toByte() || jpeg[1] != 0xD8.toByte()) return null
 
         val payload = tiff.copyOf()
-        // 像素在解码时已按容器方向转正，这里的 Orientation 必须归 1，
-        // 否则看图软件会再转一次，横竖颠倒。
+        // Pixels were already rotated to the container orientation while decoding, so Orientation must be 1 here
+        // or viewers rotate the image a second time and flip it.
         patchOrientation(payload)
 
-        // APP1 = marker(2) + length(2) + "Exif\0\0"(6) + TIFF；length 含它自己
+        // APP1 is marker (2) plus length (2) plus "Exif\0\0" (6) plus TIFF, and length includes itself
         val segLen = payload.size + 8
         if (segLen > 0xFFFF) return null
         val app1 = ByteArray(payload.size + 10)
@@ -35,7 +35,7 @@ object JpegExif {
         "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII).copyInto(app1, 4)
         payload.copyInto(app1, 10)
 
-        // 插在 SOI 之后、APP0(JFIF) 之后，和核心侧 splice_exif 保持一致的布局
+        // Inserted after SOI and after APP0 JFIF to match the layout of splice_exif on the core side
         var pos = 2
         if (jpeg.size > 6 && jpeg[2] == 0xFF.toByte() && jpeg[3] == 0xE0.toByte()) {
             val l = ((jpeg[4].toInt() and 0xFF) shl 8) or (jpeg[5].toInt() and 0xFF)
@@ -49,7 +49,7 @@ object JpegExif {
         return out
     }
 
-    /** 只改 IFD0 里 Orientation 的值字段，不碰其它条目。 */
+    /** Rewrites only the value field of Orientation in IFD0 and leaves every other entry alone. */
     private fun patchOrientation(t: ByteArray) {
         if (t.size < 8) return
         val le = when {
@@ -66,7 +66,7 @@ object JpegExif {
             if (e + 12 > t.size) return
             val tag = if (le) u16le(t, e) else u16be(t, e)
             if (tag == 0x0112) {
-                // SHORT 值占 4 字节值字段的前两字节
+                // A SHORT value occupies the first two bytes of the four byte value field
                 if (le) {
                     t[e + 8] = 1
                     t[e + 9] = 0

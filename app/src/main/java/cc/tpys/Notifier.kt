@@ -11,10 +11,11 @@ import android.content.pm.PackageManager
 import java.util.Locale
 
 /**
- * 压缩完成通知。
+ * Completion notification.
  *
- * 走 IMPORTANCE_LOW：不响铃不震动，只是留在通知栏里备查——
- * 用户多半正在别的应用里，回到图压才发现跑完了；正在看界面时也不会被打断。
+ * IMPORTANCE_LOW so it neither rings nor vibrates: it waits in the shade for the
+ * user, who is usually in another app and only notices afterwards. It also never
+ * interrupts someone still looking at the screen.
  */
 object Notifier {
 
@@ -23,32 +24,23 @@ object Notifier {
 
     fun done(context: Context, r: Result) {
         if (!canNotify(context)) return
-        // 一张没成也没什么好报的，别用空通知占位置
+        // Nothing succeeded and nothing failed: an empty notification is just noise
         if (r.done == 0 && r.failed == 0) return
 
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        ensureChannel(nm)
+        val s = AppStrings.of(context)
+        ensureChannel(nm, s)
 
-        val title = when {
-            r.cancelled -> "已中止 · 完成 ${r.done} 张"
-            r.failed > 0 -> "完成 ${r.done} 张 · 失败 ${r.failed} 张"
-            else -> "完成 ${r.done} 张"
-        }
+        val title = s.notifyTitle(r.cancelled, r.done, r.failed)
         val detail = buildString {
             if (r.srcBytes > 0 && r.outBytes > 0) {
-                append(fmt(r.srcBytes))
-                append(" → ")
-                append(fmt(r.outBytes))
-                append("（${r.ratioPct}%）　省 ")
-                append(fmt(r.savedBytes))
+                append(s.notifySize(fmt(r.srcBytes), fmt(r.outBytes), r.ratioPct, fmt(r.savedBytes)))
             } else {
-                append("省 ")
-                append(fmt(r.savedBytes))
+                append(s.notifySaved(fmt(r.savedBytes)))
             }
-            if (r.skipped > 0) append("　跳过 ${r.skipped} 张")
+            if (r.skipped > 0) append(s.notifySkipped(r.skipped))
             if (r.elapsedMs > 0) {
-                append("　")
-                append(String.format(Locale.US, "%.1fs", r.elapsedMs / 1000.0))
+                append(s.notifyElapsed(String.format(Locale.US, "%.1fs", r.elapsedMs / 1000.0)))
             }
         }
 
@@ -78,13 +70,13 @@ object Notifier {
             PackageManager.PERMISSION_GRANTED
     }
 
-    private fun ensureChannel(nm: NotificationManager) {
+    private fun ensureChannel(nm: NotificationManager, s: Strings) {
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "完成提醒", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, s.notifyChannelDone, NotificationManager.IMPORTANCE_LOW)
                 .apply {
                     setShowBadge(false)
-                    description = "批量压缩结束后提示结果"
+                    description = s.notifyChannelDoneDesc
                 }
         )
     }

@@ -26,6 +26,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,11 +45,12 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 日志最先装：后续初始化若崩溃也能留下现场
+        // Install the log first so a crash during later initialization still leaves a trace
         AppLog.install(this)
         AppLog.i("APP", "MainActivity onCreate")
-        // 原地批处理可能在上次进程被杀时留下「新文件已写、旧文件未删」的窗口。
-        // 必须在任何新批次开始前收尾：日志正常为 0 条，启动开销只有一次目录检查。
+        // An in-place batch may have been killed between "new file written" and
+        // "old file deleted". Recovery must run before any new batch: normally there
+        // are zero journal entries, so the cost is one directory listing.
         InPlaceJournal.recover(applicationContext)
         enableEdgeToEdge()
         setContent { TuyaApp() }
@@ -59,177 +61,185 @@ class MainActivity : ComponentActivity() {
 fun TuyaApp(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
+    // The table follows the system or in-app language; a configuration change
+    // recreates the activity, so this value is always current.
+    val strings = AppStrings.of(context)
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var barLabel by rememberSaveable { mutableStateOf(prefs.barLabel) }
-    // 主题状态提升到顶层：设置页改色板/明暗时同步这里，立即重组整棵界面
+    // Theme state is hoisted here: changing the palette or the mode in settings
+    // must recompose the whole tree immediately
     var themeMode by remember { mutableIntStateOf(prefs.themeMode) }
     var paletteId by remember { mutableStateOf(prefs.paletteId) }
     var compactMode by rememberSaveable { mutableStateOf(prefs.compactMode) }
     val scope = rememberCoroutineScope()
 
-    // 两个 tab 的滚动位置提升到顶层：切换 tab 时 Screen 会离开组合，
-    // 滚动状态若留在 Screen 内部会随之丢失。提到这里与 tab 生命周期解耦；
-    // rememberLazyListState / rememberScrollState 内部用 rememberSaveable，
-    // 因此旋转屏幕、进程重建后位置也能保留。
+    // Scroll positions of both tabs are hoisted here: a Screen leaves composition on
+    // a tab switch, and state kept inside would be lost. rememberLazyListState and
+    // rememberScrollState save themselves, so rotation and process death keep them.
     val homeListState = rememberLazyListState()
     val filesListState = rememberLazyListState()
     val settingsScrollState = rememberScrollState()
 
-    // 键盘是否顶起：此时底栏直接收起，只有底部操作区随键盘上浮
+    // Whether the keyboard is up: the bottom bar collapses and only the action area
+    // floats above the keyboard
     val density = LocalDensity.current
     val imeUp = WindowInsets.ime.getBottom(density) > 0
 
-    TuyaTheme(themeMode = themeMode, paletteId = paletteId) {
-        Scaffold(
-            // 底部 inset 全交给 bottomBar：键盘弹起时底栏不组合，内容区直达屏幕底，
-            // 操作区自己用 imePadding 浮到键盘上方，底栏就不会跟着挤上来。
-            contentWindowInsets = WindowInsets.systemBars.only(
-                WindowInsetsSides.Top + WindowInsetsSides.Horizontal
-            ),
-            bottomBar = {
-                if (!imeUp) {
-                Column {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp
-                    ) {
-                        NavigationBarItem(
-                            selected = tab == 0,
-                            onClick = {
-                                if (tab == 0) {
-                                    // 已在主页再点：列表在顶就去底，否则回顶。
-                                    scope.launch {
-                                        val total = homeListState.layoutInfo.totalItemsCount
-                                        if (total > 0) {
-                                            val atTop = homeListState.firstVisibleItemIndex == 0 &&
-                                                homeListState.firstVisibleItemScrollOffset == 0
-                                            homeListState.scrollToItem(if (atTop) total - 1 else 0)
+    CompositionLocalProvider(LocalStrings provides strings) {
+        TuyaTheme(themeMode = themeMode, paletteId = paletteId) {
+            Scaffold(
+                // Bottom insets belong to the bottom bar: while the keyboard is up the
+                // bar is not composed, content reaches the bottom edge and the action
+                // area floats above the keyboard with imePadding, so nothing is pushed.
+                contentWindowInsets = WindowInsets.systemBars.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                ),
+                bottomBar = {
+                    if (!imeUp) {
+                        Column {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                NavigationBarItem(
+                                    selected = tab == 0,
+                                    onClick = {
+                                        if (tab == 0) {
+                                            // Tapping the active tab jumps to the bottom,
+                                            // or back to the top when already there.
+                                            scope.launch {
+                                                val total = homeListState.layoutInfo.totalItemsCount
+                                                if (total > 0) {
+                                                    val atTop = homeListState.firstVisibleItemIndex == 0 &&
+                                                        homeListState.firstVisibleItemScrollOffset == 0
+                                                    homeListState.scrollToItem(if (atTop) total - 1 else 0)
+                                                }
+                                            }
+                                        } else {
+                                            tab = 0
                                         }
-                                    }
-                                } else {
-                                    tab = 0
-                                }
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_tab_process),
-                                    contentDescription = null
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    icon = {
+                                        Icon(
+                                            painterResource(R.drawable.ic_tab_process),
+                                            contentDescription = null
+                                        )
+                                    },
+                                    label = if (barLabel) {
+                                        { Text(strings.tabHome) }
+                                    } else null
                                 )
-                            },
-                            label = if (barLabel) {
-                                { Text("主页") }
-                            } else null
-                        )
-                        NavigationBarItem(
-                            selected = tab == 1,
-                            onClick = {
-                                if (tab == 1) {
-                                    // 已在文件页再点：列表在顶就去底，否则回顶，和主页一致。
-                                    scope.launch {
-                                        val total = filesListState.layoutInfo.totalItemsCount
-                                        if (total > 0) {
-                                            val atTop = filesListState.firstVisibleItemIndex == 0 &&
-                                                filesListState.firstVisibleItemScrollOffset == 0
-                                            filesListState.scrollToItem(if (atTop) total - 1 else 0)
+                                NavigationBarItem(
+                                    selected = tab == 1,
+                                    onClick = {
+                                        if (tab == 1) {
+                                            // Same jump behaviour as the home tab
+                                            scope.launch {
+                                                val total = filesListState.layoutInfo.totalItemsCount
+                                                if (total > 0) {
+                                                    val atTop = filesListState.firstVisibleItemIndex == 0 &&
+                                                        filesListState.firstVisibleItemScrollOffset == 0
+                                                    filesListState.scrollToItem(if (atTop) total - 1 else 0)
+                                                }
+                                            }
+                                        } else {
+                                            tab = 1
                                         }
-                                    }
-                                } else {
-                                    tab = 1
-                                }
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_tab_files),
-                                    contentDescription = null
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    icon = {
+                                        Icon(
+                                            painterResource(R.drawable.ic_tab_files),
+                                            contentDescription = null
+                                        )
+                                    },
+                                    label = if (barLabel) {
+                                        { Text(strings.tabFiles) }
+                                    } else null
                                 )
-                            },
-                            label = if (barLabel) {
-                                { Text("文件") }
-                            } else null
-                        )
-                        NavigationBarItem(
-                            selected = tab == 2,
-                            onClick = {
-                                if (tab == 2) {
-                                    // 已在设置再点：整页滚到底/顶。
-                                    scope.launch {
-                                        val max = settingsScrollState.maxValue
-                                        if (max > 0) {
-                                            val atTop = settingsScrollState.value <= 0
-                                            settingsScrollState.scrollTo(if (atTop) max else 0)
+                                NavigationBarItem(
+                                    selected = tab == 2,
+                                    onClick = {
+                                        if (tab == 2) {
+                                            // Tapping the active tab scrolls to the end, or back up
+                                            scope.launch {
+                                                val max = settingsScrollState.maxValue
+                                                if (max > 0) {
+                                                    val atTop = settingsScrollState.value <= 0
+                                                    settingsScrollState.scrollTo(if (atTop) max else 0)
+                                                }
+                                            }
+                                        } else {
+                                            tab = 2
                                         }
-                                    }
-                                } else {
-                                    tab = 2
-                                }
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                    label = if (barLabel) {
+                                        { Text(strings.tabSettings) }
+                                    } else null
+                                )
+                            }
+                        }
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.background
+            ) { inner ->
+                Box(Modifier.fillMaxSize().padding(inner)) {
+                    when (tab) {
+                        0 -> ProcessScreen(
+                            vm = vm,
+                            prefs = prefs,
+                            listState = homeListState,
+                            compactMode = compactMode
+                        )
+                        1 -> FileBrowserScreen(
+                            prefs = prefs,
+                            listState = filesListState,
+                            compactMode = compactMode
+                        )
+                        else -> SettingsScreen(
+                            prefs = prefs,
+                            vm = vm,
+                            scrollState = settingsScrollState,
+                            barLabel = barLabel,
+                            compactMode = compactMode,
+                            onCompactModeChange = {
+                                compactMode = it
+                                prefs.compactMode = it
                             },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                            label = if (barLabel) {
-                                { Text("设置") }
-                            } else null
+                            onBarLabelChange = {
+                                barLabel = it
+                                prefs.barLabel = it
+                            },
+                            themeMode = themeMode,
+                            paletteId = paletteId,
+                            onThemeModeChange = { themeMode = it },
+                            onPaletteChange = { paletteId = it }
                         )
                     }
                 }
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.background
-        ) { inner ->
-            Box(Modifier.fillMaxSize().padding(inner)) {
-                when (tab) {
-                    0 -> ProcessScreen(
-                        vm = vm,
-                        prefs = prefs,
-                        listState = homeListState,
-                        compactMode = compactMode
-                    )
-                    1 -> FileBrowserScreen(
-                        prefs = prefs,
-                        listState = filesListState,
-                        compactMode = compactMode
-                    )
-                    else -> SettingsScreen(
-                        prefs = prefs,
-                        vm = vm,
-                        scrollState = settingsScrollState,
-                        barLabel = barLabel,
-                        compactMode = compactMode,
-                        onCompactModeChange = {
-                            compactMode = it
-                            prefs.compactMode = it
-                        },
-                        onBarLabelChange = {
-                            barLabel = it
-                            prefs.barLabel = it
-                        },
-                        themeMode = themeMode,
-                        paletteId = paletteId,
-                        onThemeModeChange = { themeMode = it },
-                        onPaletteChange = { paletteId = it }
-                    )
-                }
             }
         }
-      }
+    }
 }

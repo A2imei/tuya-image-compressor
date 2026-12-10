@@ -24,17 +24,24 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
-/** 文件页排序：文件夹始终在前，卷内按这里的键排。 */
-enum class FileSort(val label: String) {
-    Name("按名称"),
-    Size("按大小"),
-    Date("按日期"),
-    Type("按类型")
+/** File browser sort: folders always come first, entries inside a volume use this key. */
+enum class FileSort {
+    Name,
+    Size,
+    Date,
+    Type;
+
+    fun label(s: Strings): String = when (this) {
+        Name -> s.sortByName
+        Size -> s.sortBySize
+        Date -> s.sortByDate
+        Type -> s.sortByType
+    }
 }
 
 private data class SortChoice(val mode: FileSort, val reverse: Boolean)
 
-/** 文件页的一条：目录或文件。非图片文件可以看见，但不能被选中处理。 */
+/** One entry of the files tab, either a folder or a file. Non image files are visible but cannot be selected for processing. */
 data class FileEntry(
     val file: File,
     val isDir: Boolean,
@@ -44,7 +51,7 @@ data class FileEntry(
     val selectable: Boolean get() = isDir || isImage
 }
 
-/** 原地批处理结果。失败明细只留前若干条，避免万图失败时把内存吃满。 */
+/** In place batch result. Only the first few failures are kept so a huge failing batch cannot exhaust memory. */
 data class InPlaceReport(
     val done: Int,
     val skipped: Int,
@@ -60,10 +67,11 @@ data class InPlaceReport(
         get() = if (srcBytes > 0) (outBytes * 100 / srcBytes).toInt() else 0
 }
 
-/** 全盘目录浏览 + 多选 + 原地压缩。列表不预热全盘，只在进入目录时读当层。 */
+/** Whole storage browsing with multi select and in place compression. The tree is not preloaded, only the current folder is read. */
 class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ctx get() = getApplication<Application>()
+    private val s get() = AppStrings.of(ctx)
     private val prefs = Prefs(app)
     private val browseSp = app.getSharedPreferences("tuya_file_browser", 0)
 
@@ -88,11 +96,11 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     var loading by mutableStateOf(false)
         private set
 
-    /** 跨目录保留的选中集合；文件夹与单文件都按绝对路径记。 */
+    /** Selection kept across folders, keyed by absolute path for both folders and single files. */
     var selected by mutableStateOf<Set<String>>(emptySet())
         private set
 
-    /** 上一次「右滑选中」的项，只对当前目录有效；换目录后重新起锚。 */
+    /** Item of the last swipe selection, valid for the current folder only and re anchored after a folder change. */
     var anchor by mutableStateOf<String?>(null)
         private set
 
@@ -141,7 +149,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         return Environment.getExternalStorageDirectory()
     }
 
-    /** 全局排序：没有目录覆盖时，所有新进入的目录都用它。 */
+    /** Global sort, used by every folder entered while no folder override exists. */
     private fun readGlobalSort(): SortChoice {
         val mode = runCatching {
             FileSort.valueOf(browseSp.getString("sort", FileSort.Name.name) ?: FileSort.Name.name)
@@ -149,7 +157,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         return SortChoice(mode, browseSp.getBoolean("sort_reverse", false))
     }
 
-    /** 只对某些目录生效的排序，按绝对路径保存。 */
+    /** Sort overrides for specific folders, stored by absolute path. */
     private fun readFolderSorts(): MutableMap<String, SortChoice> {
         val out = mutableMapOf<String, SortChoice>()
         val raw = browseSp.getString("folder_sorts", null) ?: return out
@@ -177,7 +185,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     private fun sortFor(dir: File): SortChoice =
         folderSorts[dir.absolutePath] ?: readGlobalSort()
 
-    /** 当前目录是否有独立排序；排序弹窗用它决定「仅应用在该文件夹」的初始勾选。 */
+    /** Whether the current folder has its own sort, used by the sort dialog to set the initial state of only this folder. */
     fun hasFolderSort(): Boolean = folderSorts.containsKey(currentDir.absolutePath)
 
     fun init() {
@@ -199,11 +207,14 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 currentDir = dir
                 entries = it
                 listError = null
-                // 目录变了，区间锚点不能跨目录沿用，否则会从看不见的项开始连选
+                // The folder changed, so the range anchor must not carry over or the selection would start from an invisible row
                 anchor = null
                 browseSp.edit().putString("last_dir", dir.absolutePath).apply()
             }.onFailure {
-                listError = "打不开 ${dir.absolutePath}：${it.message ?: "没有权限"}"
+                listError = s.browserOpenFailed(
+                    dir.absolutePath,
+                    it.message ?: s.permissionDenied
+                )
             }
         }
     }
@@ -223,8 +234,8 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() = load(currentDir)
 
     /**
-     * @param localOnly true 时只记住当前目录；false 时写入全局并清掉所有目录覆盖，
-     *                  保证“应用到全部文件夹”的语义。
+     * @param localOnly true remembers the current folder only, false writes the global value and clears every folder override
+     *                   so that apply to every folder keeps its meaning.
      */
     fun setSort(mode: FileSort, reverse: Boolean, localOnly: Boolean) {
         if (localOnly) {
@@ -242,7 +253,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         load(currentDir)
     }
 
-    fun sortLabel(): String = "${sortMode.label} ${if (sortReverse) "↓" else "↑"}"
+    fun sortLabel(): String = "${sortMode.label(s)} ${if (sortReverse) "↓" else "↑"}"
 
     fun breadcrumbs(): List<File> {
         val root = FileScan.volumeRootOf(currentDir) ?: File("/")
@@ -260,14 +271,14 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun rootLabel(f: File): String {
         val roots = FileScan.volumes(ctx)
         roots.firstOrNull { it.second.absolutePath == f.absolutePath }?.let { return it.first }
-        return if (f.absolutePath == "/") "根" else f.name
+        return if (f.absolutePath == "/") s.browserRoot else f.name
     }
 
     fun isSelecting(): Boolean = selected.isNotEmpty()
 
     fun swipeSelect(entry: FileEntry) {
         if (!entry.selectable) {
-            message = "这个文件不是图片，不能加入压缩"
+                message = s.notAnImage
             return
         }
         val path = entry.path
@@ -280,7 +291,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         val ai = entries.indexOfFirst { it.path == a }
         val bi = entries.indexOfFirst { it.path == path }
         if (a == null || ai < 0 || bi < 0) {
-            // 跨目录或锚点已不在当前列表：这一项成为新的锚
+            // The item is in another folder or the anchor is gone from the list, so this item becomes the new anchor
             selected = selected + path
             anchor = path
             return
@@ -292,7 +303,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggle(entry: FileEntry) {
         if (!entry.selectable) {
-            message = "这个文件不是图片，不能加入压缩"
+                message = s.notAnImage
             return
         }
         val p = entry.path
@@ -307,7 +318,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     fun selectAllCurrent() {
         val add = entries.filter { it.selectable }.map { it.path }.toSet()
         if (add.isEmpty()) {
-            message = "当前目录没有可选中的图片或文件夹"
+            message = s.nothingSelectable
             return
         }
         selected = selected + add
@@ -342,7 +353,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         atomSaved.set(0); atomSrc.set(0); atomOut.set(0); atomFound.set(0); atomProbed.set(0)
         total = 0; finished = 0; found = 0; probed = 0
         scanning = true
-        phase = "正在展开所选文件夹"
+        phase = s.phaseExpand
         parallelEnabled = prefs.parallel
 
         scanJob = viewModelScope.launch {
@@ -354,11 +365,11 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 scanning = false
                 phase = ""
                 pulseJob?.cancel()
-                message = "所选项目里没有可处理的图片"
+                message = s.nothingToProcess
                 return@launch
             }
 
-            phase = "正在读取图片信息"
+            phase = s.phaseProbe
             val items = withContext(Dispatchers.IO) {
                 FileScan.probeAll(files, prefs) { n -> atomProbed.set(n) }
             }
@@ -367,14 +378,14 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 scanning = false
                 phase = ""
                 pulseJob?.cancel()
-                message = "图片都已失效或无法读取"
+                message = s.allInvalid
                 return@launch
             }
 
             total = items.size
             scanning = false
             running = true
-            phase = "正在原地处理"
+            phase = s.phaseInPlace
             startPulse()
 
             val p = prefs.params().copy(
@@ -393,14 +404,14 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 keepOriginalExt = prefs.keepOriginalExt
             )
             if (prefs.keepAlive) KeepAliveService.start(ctx, items.size)
-            AppLog.i("FILEBATCH", "原地批次：${items.size} 张 · 引擎=${p.engine} · ${p.formatLabel}")
+            AppLog.i("FILEBATCH", "in-place batch: ${items.size} items · engine=${p.engine} · ${p.formatLabel(s)}")
 
             runJob = viewModelScope.launch {
                 val result = runCatching {
                     Compressor.run(
                         context = ctx,
                         targets = items.mapIndexed { i, item -> i to item },
-                        // 原地模式不写这个目录，只作为兼容参数
+                        // In place mode this folder is not written and the value only exists for signature compatibility
                         outDir = items.first().path?.let { File(it).parentFile } ?: currentDir,
                         p = p,
                         out = out,
@@ -429,7 +440,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                                     atomFailed.incrementAndGet()
                                     synchronized(failureNotes) {
                                         if (failureNotes.size < 30) {
-                                            failureNotes.add("${item.name}：${item.note ?: "处理失败"}")
+                                            failureNotes.add(s.failureLine(item.name, item.note?.let { n -> s.note(n) } ?: s.processingFailed))
                                         }
                                     }
                                 }
@@ -453,15 +464,15 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                     if (prefs.notifyDone) Notifier.done(ctx, r)
                     AppLog.i(
                         "FILEBATCH",
-                        "原地批次结束：完成=${r.done} 跳过=${r.skipped} 失败=${r.failed} " +
-                            "省=${r.savedBytes}B 耗时=${r.elapsedMs}ms"
+                        "in-place batch end: done=${r.done} skipped=${r.skipped} failed=${r.failed} " +
+                            "saved=${r.savedBytes}B elapsed=${r.elapsedMs}ms"
                     )
                 }.onFailure {
                     if (it is kotlinx.coroutines.CancellationException) {
-                        AppLog.i("FILEBATCH", "批次已取消")
+                        AppLog.i("FILEBATCH", "batch cancelled")
                     } else {
-                        AppLog.e("FILEBATCH", "批次异常：${it.message}")
-                        message = "批次异常：${it.message ?: it.javaClass.simpleName}"
+                        AppLog.e("FILEBATCH", "batch failure: ${it.message}")
+                        message = s.batchFailed(it.message ?: it.javaClass.simpleName)
                     }
                 }
                 KeepAliveService.stop(ctx)
@@ -470,9 +481,9 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 phase = ""
                 currentName = ""
                 pulseJob?.cancel()
-                // 进度收尾到最终值，避免最后一次 tick 没跑到
+                // Settle the progress at its final value so the last tick is not lost
                 publishProgress()
-                // 原地替换可能改名/删源，刷新当前目录并清掉选择，避免点到已不存在的行
+                // In place replacement may rename or delete sources, so refresh the folder and clear the selection to avoid tapping rows that no longer exist
                 clearSelection()
                 load(currentDir)
             }
@@ -507,7 +518,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
             stopping = false
             phase = ""
             pulseJob?.cancel()
-            message = "已取消扫描"
+            message = s.scanCancelled
         }
     }
 
@@ -522,7 +533,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-/** 目录与图片探测的纯 IO 部分，放到 ViewModel 外便于单独核对。 */
+/** Pure IO part of folder and image probing, kept outside the view model so it can be verified on its own. */
 object FileScan {
 
     val IMAGE_EXT = setOf(
@@ -539,7 +550,7 @@ object FileScan {
     }
 
     fun list(dir: File, sort: FileSort = FileSort.Name, reverse: Boolean = false): List<FileEntry> {
-        val raw = dir.listFiles() ?: throw IOException("目录不可读")
+        val raw = dir.listFiles() ?: throw IOException()
         return raw.asSequence()
             .filterNot { it.name.startsWith(".tuya_replace_") }
             .map { f ->
@@ -547,7 +558,7 @@ object FileScan {
                 FileEntry(f, isDir, !isDir && isImage(f))
             }
             .sortedWith { a, b ->
-                // 文件夹永远在前；逆向只反转同一组内部的顺序，避免文件跑到文件夹上面
+                // Folders always come first; reverse only flips the order inside a group so files never jump above folders
                 if (a.isDir != b.isDir) {
                     if (a.isDir) -1 else 1
                 } else {
@@ -575,27 +586,28 @@ object FileScan {
     }
 
     fun volumes(context: Application): List<Pair<String, File>> {
+        val str = AppStrings.of(context)
         val primary = Environment.getExternalStorageDirectory()
         val out = mutableListOf<Pair<String, File>>()
-        out.add("内部存储" to primary)
+        out.add(str.volumeInternal to primary)
         runCatching {
             context.getExternalFilesDirs(null).filterNotNull().forEach { appDir ->
                 val root = volumeRootOf(appDir) ?: return@forEach
                 if (out.none { it.second.absolutePath == root.absolutePath }) {
-                    out.add("存储卡 ${root.name}" to root)
+                    out.add(str.volumeSdCard(root.name) to root)
                 }
             }
         }
         return out
     }
 
-    /** 从 app 专属目录向上找到 /storage/<volume> 这一级；找不到返回 null。 */
+    /** Walks up from the app specific folder to /storage/<volume> and returns null when that level does not exist. */
     fun volumeRootOf(f: File): File? {
         var cur: File? = f
         while (cur != null) {
             val parent = cur.parentFile ?: return null
             if (parent.absolutePath == "/storage") return cur
-            // /storage/emulated/0 比 /storage/emulated 才是真正的存储卷根
+            // /storage/emulated/0 is the real volume root, while /storage/emulated is not
             if (parent.absolutePath == "/storage/emulated" && cur.name.all { it.isDigit() }) return cur
             cur = parent
             if (cur.absolutePath == "/") return null
@@ -604,8 +616,8 @@ object FileScan {
     }
 
     /**
-     * 展开选中的文件/文件夹，只收图片。文件夹递归但不跟随符号链接绕圈；
-     * 隐藏缓存目录（.thumbnails/.trashed/.pending）跳过，避免压到相册缩略图。
+     * Expands the selected files and folders and keeps images only. Folders are walked recursively without following symlinks,
+     * and hidden cache folders such as .thumbnails, .trashed and .pending are skipped so gallery thumbnails are never touched.
      */
     fun expand(paths: Set<String>, onFound: (Int) -> Unit): List<File> {
         val out = LinkedHashSet<String>()
@@ -635,7 +647,7 @@ object FileScan {
                 if (f.name.startsWith(".tuya_replace_")) continue
                 if (f.isDirectory) {
                     if (f.name in SKIP_DIR) continue
-                    // canonical 与 absolute 不同说明是符号链接，目录不跟
+                    // A different canonical path means a symbolic link, so the folder is not followed
                     val fc = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
                     if (fc != f.absolutePath) continue
                     walk(f, depth + 1)
@@ -654,13 +666,13 @@ object FileScan {
         val sorted = out.map(::File).sortedWith { a, b ->
             naturalCompare(a.absolutePath.lowercase(), b.absolutePath.lowercase())
         }
-        if (truncated) AppLog.w("FILESCAN", "图片超过 10 万张，已截断")
+        if (truncated) AppLog.w("FILESCAN", "more than 100k images, truncated")
         return sorted
     }
 
     /**
-     * 只读文件头取尺寸/格式，并沿用主页的动图、Ultra HDR 保护。
-     * 万图时并行跑 8 路，避免逐张同步读头把开始按钮按下去后等半天。
+     * Reads only the file header for size and format and reuses the animated image and Ultra HDR guards of the home tab.
+     * Large batches run eight probes in parallel so the start button does not hang while headers are read one by one.
      */
     fun probeAll(files: List<File>, prefs: Prefs, onProbe: (Int) -> Unit): List<Item> {
         val chunk = 256
@@ -694,12 +706,12 @@ object FileScan {
             format = formatOf(null, f.name)
         )
         if (info.kind == MediaProbe.Kind.Animated && prefs.skipAnimated) {
-            return base.copy(state = ItemState.Skipped, note = "动图，已跳过", gated = true)
+            return base.copy(state = ItemState.Skipped, note = Note.of(NoteKey.GatedAnimated), gated = true)
         }
         if (info.ultraHdr && prefs.skipHdr) {
             return base.copy(
                 state = ItemState.Skipped,
-                note = "Ultra HDR，压了会丢 HDR",
+                note = Note.of(NoteKey.GatedHdr),
                 gated = true
             )
         }

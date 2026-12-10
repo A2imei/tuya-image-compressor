@@ -30,11 +30,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 列表缩略图。
+ * List thumbnail.
  *
- * 用 ImageDecoder 而不是 BitmapFactory：它会按 EXIF 方向自动转正，
- * 否则竖拍照片在列表里全是横躺的。setTargetSize 只是改解码目标尺寸，
- * 108MP 的图也不会整张进内存。
+ * ImageDecoder is used instead of BitmapFactory because it applies the EXIF orientation automatically,
+ * otherwise portrait photos would lie sideways in the list. setTargetSize only changes the decode target size,
+ * so even a 108 megapixel image never loads whole into memory.
  */
 @Composable
 fun Thumbnail(item: Item, size: Dp = 46.dp, cacheKey: String = item.key) {
@@ -64,11 +64,11 @@ fun Thumbnail(item: Item, size: Dp = 46.dp, cacheKey: String = item.key) {
 }
 
 /**
- * 缩略图内存缓存。
+ * Thumbnail memory cache.
  *
- * 列表滚出屏幕后 composable 被回收，没有缓存时每次滚回来都要重新解码，
- * 长列表上下滑会一顿一顿。按「可用堆的 1/8」设上限，一张 112×112 的
- * ARGB 约 49KB，通常能放上千张，也不需要手动清理。
+ * Composable state is dropped once a row scrolls off screen, and without a cache every return trips a new decode,
+ * which makes long lists stutter. The cap is one eighth of the usable heap, and a 112 by 112
+ * ARGB bitmap is about 49 KB, so a thousand entries fit and no manual cleanup is needed.
  */
 internal object ThumbCache {
     private val maxKb = (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt().coerceAtLeast(4096)
@@ -99,7 +99,7 @@ internal fun decodeThumb(
         val w = info.size.width
         val h = info.size.height
         if (w > 0 && h > 0) {
-            // 短边铺满正方形，配合 Crop 正好不留黑边，也不会把大图放大解码
+            // The short edge fills the square, which with Crop leaves no black bars and never decodes above the source size
             val scale = (px.toFloat() / minOf(w, h)).coerceAtMost(1f)
             decoder.setTargetSize(
                 (w * scale).toInt().coerceAtLeast(1),

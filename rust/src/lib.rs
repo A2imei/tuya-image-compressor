@@ -1,7 +1,8 @@
-//! 图压核心库。
+//! Core compression library.
 //!
-//! 对外只有 `cc.tpys.ImageBridge`，内部按功能拆模块。
-//! 所有错误在边界转成 null，panic 用 catch_unwind 兜住，绝不让它越过 FFI。
+//! The only external entry point is `cc.tpys.ImageBridge`; internals are split by
+//! responsibility. Every error is converted to a null result at the boundary and
+//! panics are caught with `catch_unwind`, so nothing unwinds across FFI.
 
 pub mod compress;
 pub mod icc;
@@ -16,12 +17,23 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 thread_local! {
     static LAST_ERR: RefCell<String> = const { RefCell::new(String::new()) };
     static LAST_EXT: RefCell<String> = const { RefCell::new(String::new()) };
+    static LAST_CODE: RefCell<i32> = const { RefCell::new(0) };
+    static LAST_NUM: RefCell<(u32, u32, u64)> = const { RefCell::new((0, 0, 0)) };
 }
 
-fn set_last(err: impl Into<String>, ext: &str) {
-    let err = err.into();
-    LAST_ERR.with(|c| *c.borrow_mut() = err);
+/// Stores the outcome of the last call for the Kotlin side to read immediately
+/// afterwards on the same thread.
+fn set_last(code: i32, detail: impl Into<String>, ext: &str, num: (u32, u32, u64)) {
+    let detail = detail.into();
+    LAST_ERR.with(|c| *c.borrow_mut() = detail);
     LAST_EXT.with(|c| *c.borrow_mut() = ext.to_string());
+    LAST_CODE.with(|c| *c.borrow_mut() = code);
+    LAST_NUM.with(|c| *c.borrow_mut() = num);
+}
+
+/// Same as [`set_last`] for an [`compress::Error`].
+fn set_last_error(e: &compress::Error) {
+    set_last(e.code(), e.detail(), "", e.numbers());
 }
 
 fn self_check() -> String {
@@ -37,11 +49,11 @@ fn self_check() -> String {
     )
 }
 
-/// 编进本 so 的第三方库版本与构建日期。
+/// Versions of the libraries compiled into this shared object, as `key=value`
+/// lines. The Kotlin layer renders the labels, so no human text is produced here.
 ///
-/// 版本号由 build.rs 从 Cargo.lock 提取、编译期烘进二进制（option_env!），
-/// 因此弹窗里显示的与实际编译进去的依赖完全一致，不会写一份会过时的常量。
-/// 平台信息运行时取，日期取编译时刻。
+/// Version strings are injected at compile time by `build.rs` from `Cargo.lock`
+/// (`option_env!`), which keeps the about dialog in sync with the real build.
 fn libs_info() -> String {
     macro_rules! ver {
         ($key:literal, $fallback:literal) => {
@@ -49,24 +61,20 @@ fn libs_info() -> String {
         };
     }
     format!(
-        "编译日期：{date}\n\
-         核心库：tuya-core {core}\n\
-         目标平台：{arch} / Android\n\
-         \n\
-         ── 原生库 ──\n\
-         libwebp        {webp}   （WebP 编码/解码，内嵌于 libwebp-sys）\n\
-         mozjpeg        {moz}    （JPEG 编解码）\n\
-         libdeflate     {ld}     （PNG/zlib）\n\
-         \n\
-         ── Rust crate ──\n\
-         libwebp-sys    {webp_sys}\n\
-         mozjpeg-sys    {moz_sys}\n\
-         image          {image}\n\
-         fast_image_resize {fir}\n\
-         oxipng         {oxipng}\n\
-         libdeflater    {ldc}\n\
-         jni            {jni}",
-        date = ver!("TUYA_BUILD_DATE", "未知"),
+        "date={date}\n\
+         core={core}\n\
+         arch={arch}\n\
+         webp={webp}\n\
+         moz={moz}\n\
+         libdeflate={ld}\n\
+         libwebp_sys={webp_sys}\n\
+         mozjpeg_sys={moz_sys}\n\
+         image={image}\n\
+         fast_image_resize={fir}\n\
+         oxipng={oxipng}\n\
+         libdeflater={ldc}\n\
+         jni={jni}",
+        date = ver!("TUYA_BUILD_DATE", "unknown"),
         core = env!("CARGO_PKG_VERSION"),
         arch = std::env::consts::ARCH,
         webp = "1.6.0",
@@ -104,7 +112,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeVersion<'local>(
     }
 }
 
-/// 上一次调用的失败原因。调用方在 compress 返回 null 后立刻读取（同线程）。
+/// Technical detail of the last failure (English, log-only).
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastError<'local>(
     env: JNIEnv<'local>,
@@ -117,7 +125,45 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastError<'local>(
     }
 }
 
-/// 上一次成功调用的输出扩展名。WebP 转 JPEG / PNG 时靠它决定文件名。
+/// Stable error code of the last failure; see `compress::ERR_*`.
+#[no_mangle]
+pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrCode<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    LAST_CODE.with(|c| *c.borrow()) as jint
+}
+
+/// Numeric payload slot A (width for `TooLarge`).
+#[no_mangle]
+pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrA<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    LAST_NUM.with(|c| c.borrow().0) as jint
+}
+
+/// Numeric payload slot B (height for `TooLarge`).
+#[no_mangle]
+pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrB<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    LAST_NUM.with(|c| c.borrow().1) as jint
+}
+
+/// Numeric payload slot C (pixel cap for `TooLarge`), clamped to `i32`.
+#[no_mangle]
+pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrC<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    let cap = LAST_NUM.with(|c| c.borrow().2);
+    cap.min(i32::MAX as u64) as jint
+}
+
+/// Output extension of the last successful call. Decides the file name when the
+/// output format differs from the input.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastExt<'local>(
     env: JNIEnv<'local>,
@@ -130,10 +176,11 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastExt<'local>(
     }
 }
 
-/// 当前这张图的处理进度（0-100）。Kotlin 侧在处理超过 3 秒时轮询它。
+/// Progress (0-100) of the image currently being processed. Polled by Kotlin when
+/// a single image takes more than three seconds.
 ///
-/// 故意做成无参查询而不是回调：压缩在 IO 线程上同步跑，
-/// 回调要跨线程持有 JVM 引用，风险远大于收益。
+/// A plain poll instead of a callback on purpose: compression runs synchronously
+/// on an IO thread, and a cross-thread callback would need a held JVM reference.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeProgress<'local>(
     _env: JNIEnv<'local>,
@@ -142,10 +189,10 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeProgress<'local>(
     compress::progress() as jint
 }
 
-/// 请求跳过当前正在处理的这张图。
+/// Requests skipping the image currently being processed.
 ///
-/// 从另一个线程调用（UI 线程），只置一个原子标志；核心在阶段边界自行退出。
-/// 这是唯一一个「不产生结果」的导出函数，所以没有返回值。
+/// Called from the UI thread; it only sets an atomic flag and the core exits at
+/// the next stage boundary. It is the only export that produces no result.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeRequestSkip<'local>(
     _env: JNIEnv<'local>,
@@ -154,7 +201,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeRequestSkip<'local>(
     compress::request_skip();
 }
 
-/// 每张图开始前清掉跳过标志，避免上一次的请求误伤下一张。
+/// Clears the skip flag before each image so a stale request cannot leak forward.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeClearSkip<'local>(
     _env: JNIEnv<'local>,
@@ -163,11 +210,11 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeClearSkip<'local>(
     compress::reset_skip();
 }
 
-/// 单张压缩：输入已解码的 RGBA 像素（HEIC / AVIF 走这条），返回压缩后字节。
+/// Compresses already-decoded RGBA pixels (HEIC / AVIF) and returns encoded bytes.
 ///
-/// 与字节版分开的原因：这两种格式的解码必须交给 Android（系统保证支持），
-/// 核心只负责缩放与编码。`icc` 可为 null —— 表示调用方已把颜色转到 sRGB 外，
-/// 没有 profile 可搬。
+/// Separate from the byte path because those formats must be decoded by Android;
+/// the core only resizes and encodes. `icc` may be null when the caller has already
+/// converted colors to sRGB and there is no profile to carry over.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
     env: JNIEnv<'local>,
@@ -190,10 +237,11 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
     sharp_yuv: jint,
     keep_icc: jint,
 ) -> jbyteArray {
-    // 同字节版：入口清跳过标志，防进程级残留误伤本张（见 nativeCompressBytes 注释）
+    // Same as the byte path: clear at entry so a process-wide leftover cannot
+    // mark this image as skipped.
     compress::reset_skip();
     let Ok(raw) = env.convert_byte_array(&pixels) else {
-        set_last("读取像素数据失败", "");
+        set_last(compress::ERR_INPUT_PIXELS, "", "", (0, 0, 0));
         return std::ptr::null_mut();
     };
     let profile = if icc.is_null() {
@@ -207,7 +255,8 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
         max_w: max_w.max(0) as u32,
         max_h: max_h.max(0) as u32,
         max_pixels: max_pixels.max(0) as u32,
-        // 这条路径不带 EXIF：HEIC 的拍摄信息在 iinf/iloc 里，未解析
+        // This path never carries EXIF: HEIC metadata lives in iinf/iloc and is
+        // not parsed here.
         keep_exif: false,
         target_bytes: target_kb.max(0) as u64 * 1024,
         format: compress::TargetFormat::from_code(format),
@@ -233,29 +282,30 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
     match outcome {
         Ok(Ok(result)) => match env.byte_array_from_slice(&result.data) {
             Ok(arr) => {
-                set_last("", result.ext);
+                set_last(0, "", result.ext, (0, 0, 0));
                 arr.into_raw()
             }
             Err(_) => {
-                set_last("回传结果失败", "");
+                set_last(compress::ERR_RESULT_BYTES, "", "", (0, 0, 0));
                 std::ptr::null_mut()
             }
         },
         Ok(Err(e)) => {
-            set_last(e.to_string(), "");
+            set_last_error(&e);
             std::ptr::null_mut()
         }
         Err(_) => {
-            set_last("核心库异常，该图片已跳过", "");
+            set_last(compress::ERR_PANIC, "", "", (0, 0, 0));
             std::ptr::null_mut()
         }
     }
 }
 
-/// 单张压缩：输入原始字节，返回压缩后字节；失败返回 null。
+/// Compresses one image from raw bytes and returns encoded bytes, or null.
 ///
-/// 只暴露单张而不是批量，是为了让 Kotlin 侧在循环里自然上报进度、
-/// 逐张取消，同时保持 JNI 边界极简（无回调对象、无跨线程生命周期）。
+/// Only a single image is exported so Kotlin can report progress, cancel between
+/// images, and keep the JNI boundary minimal (no callback objects, no cross-thread
+/// lifetimes).
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
     env: JNIEnv<'local>,
@@ -274,13 +324,13 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
     sharp_yuv: jint,
     keep_icc: jint,
 ) -> jbyteArray {
-    // 入口先清一遍跳过标志：SKIP 是进程级全局量，若上一批因异常路径
-    // （用户点跳过本张、或 JNI 抛异常没走到结尾的 reset）残留 true，
-    // 这一批第一张会在最开始的 checkpoint(3) 立刻被判「已跳过」——
-    // 表现为「开自动模式直接跳过、没输出」。每张只能消费自己的跳过请求。
+    // The skip flag is a process-wide global. If an earlier batch left it set
+    // (user skipped an image, or a JNI exception skipped the closing reset), the
+    // first image of this batch would be reported as skipped before it starts.
+    // Each image may only consume its own request, so clear it here.
     compress::reset_skip();
     let Ok(src) = env.convert_byte_array(&input) else {
-        set_last("读取输入字节失败", "");
+        set_last(compress::ERR_INPUT_BYTES, "", "", (0, 0, 0));
         return std::ptr::null_mut();
     };
 
@@ -299,28 +349,29 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
         keep_icc: keep_icc != 0,
     };
 
-    // 坏图 / 编码器内部异常都收在这里，避免 panic 穿越 FFI 直接 abort 进程
+    // Corrupt input and encoder failures are caught here so a panic can never
+    // unwind across FFI and abort the process.
     let outcome = catch_unwind(AssertUnwindSafe(|| compress::compress_bytes(&src, &opts)));
-    // 跳过标志只对当前这张有效，返回前清掉
+    // A skip request only applies to the current image.
     compress::reset_skip();
 
     match outcome {
         Ok(Ok(result)) => match env.byte_array_from_slice(&result.data) {
             Ok(arr) => {
-                set_last("", result.ext);
+                set_last(0, "", result.ext, (0, 0, 0));
                 arr.into_raw()
             }
             Err(_) => {
-                set_last("回传结果失败", "");
+                set_last(compress::ERR_RESULT_BYTES, "", "", (0, 0, 0));
                 std::ptr::null_mut()
             }
         },
         Ok(Err(e)) => {
-            set_last(e.to_string(), "");
+            set_last_error(&e);
             std::ptr::null_mut()
         }
         Err(_) => {
-            set_last("核心库异常，该图片已跳过", "");
+            set_last(compress::ERR_PANIC, "", "", (0, 0, 0));
             std::ptr::null_mut()
         }
     }

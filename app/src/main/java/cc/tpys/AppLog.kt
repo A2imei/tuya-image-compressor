@@ -8,15 +8,18 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 轻量运行日志：把关键事件写到 App 私有目录，供「设置 → 运行日志」查看/导出。
+ * Lightweight runtime log kept in app-private storage for "Settings → Run log".
  *
- * 设计要点：
- * - 只写私有文件，不联网、不需要任何存储权限；用户可整份导出交给排查方。
- * - 每条立即 append + flush，进程被杀也不丢（native 崩溃时最后一条就是现场）。
- * - 环形分段：run.log(当前) / run.log.1 / .2 / .3，每段 512KB，总量封顶 2MB。
- *   写满一段整段滚动，不做「读全文再截断」——避免每次溢出都读写半个兆。
- * - 全局 UncaughtExceptionHandler 捕获 Java 层崩溃，写入堆栈后再交回系统默认处理。
- *   （Rust native 崩溃 Java 捕获不到，但每张图开始前都会写一条，最后一条即嫌疑对象。）
+ * Design notes:
+ * - Private files only: no network, no storage permission. The user can export the
+ *   whole thing and hand it to whoever is debugging.
+ * - Every line is appended and flushed immediately, so a killed process still
+ *   leaves the last event on disk.
+ * - Ring segments: run.log (current) / run.log.1 / .2 / .3, 512 KB each, 2 MB total.
+ *   A full segment is rotated as a whole instead of rewriting half a megabyte.
+ * - A global UncaughtExceptionHandler records Java crashes, then defers to the
+ *   platform handler. Native crashes are not catchable, but every image writes a
+ *   line before it starts, so the last line points at the suspect.
  */
 object AppLog {
     private const val SEG_BYTES = 512 * 1024
@@ -32,7 +35,7 @@ object AppLog {
     private var dir: File? = null
     private var logFile: File? = null
 
-    /** 会话起始时间戳，用于日志文件名 */
+    /** Session start used for exported file names. */
     private val sessionStamp = stamp.format(Date())
 
     private fun seg(i: Int): File? {
@@ -40,7 +43,7 @@ object AppLog {
         return if (i == 0) File(d, BASE_NAME) else File(d, "$BASE_NAME.$i")
     }
 
-    /** 当前段写满：删最旧、其余各段整体后移，run.log 变为新段。调用方需持有 lock */
+    /** Rotates segments: drop the oldest, shift the rest, start a fresh run.log. */
     private fun rotateLocked() {
         val d = dir ?: return
         runCatching {
@@ -58,7 +61,7 @@ object AppLog {
         }
     }
 
-    /** 按 旧 → 新 拼接全部分段 */
+    /** Concatenates all segments from oldest to newest. */
     private fun readLocked(): String {
         val sb = StringBuilder()
         for (i in SEG_COUNT - 1 downTo 0) {
@@ -69,7 +72,7 @@ object AppLog {
         return sb.toString()
     }
 
-    /** 必须在 Application/Activity 启动时调用一次，多次调用幂等。 */
+    /** Call once at startup; repeated calls are idempotent. */
     fun install(context: Context) {
         if (installed) return
         synchronized(lock) {
@@ -79,23 +82,24 @@ object AppLog {
                 if (!d.exists()) d.mkdirs()
                 dir = d
                 val f = File(d, BASE_NAME).also { logFile = it }
-                // 兼容旧版单文件：超过一段就先滚出去，避免新日志把旧内容整段截掉
+                // Older builds wrote a single unbounded file; rotate it out first so
+                // the new session does not truncate history.
                 var guard = 0
                 while (f.exists() && f.length() > SEG_BYTES && guard < SEG_COUNT) {
                     rotateLocked()
                     guard++
                 }
                 if (f.exists()) {
-                    f.appendText("──── 旧会话结束 ${fmt.format(Date())} ────\n", Charsets.UTF_8)
+                    f.appendText("---- previous session ended ${fmt.format(Date())} ----\n", Charsets.UTF_8)
                 }
-                line("I", "APP", "会话开始 · 图压 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
+                line("I", "APP", "session start · ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
                     "Android ${Build.VERSION.RELEASE} SDK${Build.VERSION.SDK_INT} · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()} · " +
-                    "核心库 ${runCatching { ImageBridge.version() }.getOrDefault("未加载")}")
+                    "core ${runCatching { ImageBridge.version() }.getOrDefault("not-loaded")}")
                 installed = true
                 val prev = Thread.getDefaultUncaughtExceptionHandler()
                 Thread.setDefaultUncaughtExceptionHandler { t, e ->
                     runCatching {
-                        line("E", "CRASH", "未捕获崩溃 thread=${t.name} · ${e.javaClass.name}: ${e.message}")
+                        line("E", "CRASH", "uncaught thread=${t.name} · ${e.javaClass.name}: ${e.message}")
                         e.stackTrace?.take(12)?.forEach { line("E", "CRASH", "  at $it") }
                         e.cause?.let { line("E", "CRASH", "cause=${it.javaClass.name}: ${it.message}") }
                     }
@@ -106,7 +110,7 @@ object AppLog {
                     }
                 }
             } catch (_: Throwable) {
-                // 日志本身绝不能让 App 崩：失败就静默降级为无日志
+                // Logging must never crash the app: degrade to no log on failure.
                 installed = true
             }
         }
@@ -130,13 +134,14 @@ object AppLog {
         }
     }
 
-    /** 供界面显示：全部分段按 旧 → 新 拼接，UTF-8 */
-    fun read(): String = synchronized(lock) {
-        if (dir == null) return@synchronized "（日志未初始化）"
-        runCatching { readLocked() }.getOrDefault("（日志读取失败）").ifEmpty { "（暂无日志）" }
+    /** Full log for display, oldest to newest. */
+    fun read(s: Strings): String = synchronized(lock) {
+        if (dir == null) return@synchronized s.logNotInitialized
+        val text = try { readLocked() } catch (_: Throwable) { s.logReadFailed }
+        if (text.isEmpty()) s.logEmpty else text
     }
 
-    /** 当前落盘字节数（全部分段），用于界面显示占用 */
+    /** Bytes currently on disk across all segments. */
     fun usedBytes(): Long = synchronized(lock) {
         var n = 0L
         for (i in 0 until SEG_COUNT) n += seg(i)?.takeIf { it.exists() }?.length() ?: 0L
@@ -145,17 +150,17 @@ object AppLog {
 
     fun file(): File? = logFile
 
-    /** 导出用的默认文件名：图压-运行日志-20261204_050351.txt */
-    fun exportName(): String = "图压-运行日志-$sessionStamp.txt"
+    /** Default export name: `tuya-log-20261204_050351.txt`. */
+    fun exportName(s: Strings): String = s.logExportName(sessionStamp)
 
-    /** 清空日志（含所有旧分段）；随后写一条标记，避免导出空文件时毫无信息 */
+    /** Clears every segment, then writes a marker so an export is never empty. */
     fun clear() {
         synchronized(lock) {
             runCatching {
                 for (i in 1 until SEG_COUNT) seg(i)?.delete()
                 val f = seg(0) ?: return
                 f.writeText("", Charsets.UTF_8)
-                f.appendText("${fmt.format(Date())} I/APP 日志已手动清空\n", Charsets.UTF_8)
+                f.appendText("${fmt.format(Date())} I/APP log cleared manually\n", Charsets.UTF_8)
             }
         }
     }

@@ -11,11 +11,12 @@ import android.os.Build
 import android.os.IBinder
 
 /**
- * 压缩期间的前台服务，防止切后台被系统冻结。
+ * Foreground service that keeps a batch alive while the app is in the background.
  *
- * 类型固定 dataSync：Android 14 起必须声明类型，dataSync 与「批量文件处理」语义对应。
- * 注意 Android 15 的约束——必须在前台可见时启动，且每日累计有上限，
- * 所以它只在压缩进行中存在，用完立刻停，不做常驻。
+ * The type is fixed to dataSync: Android 14 requires one, and dataSync matches
+ * "batch file processing". Android 15 also requires the service to start while the
+ * app is visible and caps the daily total, so it exists only while compressing and
+ * stops right after, never resident.
  */
 class KeepAliveService : Service() {
 
@@ -23,10 +24,12 @@ class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val total = intent?.getIntExtra(EXTRA_TOTAL, 0) ?: 0
-        ensureChannel()
-        val notification = buildNotification(total)
-        // dataSync 类型常量是 API 34 才有的；12/13 上传入未知 type 属未定义行为，
-        // 老版本走两参数重载即可，类型声明由 Manifest 的 foregroundServiceType 兜底。
+        val s = AppStrings.of(this)
+        ensureChannel(s)
+        val notification = buildNotification(total, s)
+        // The dataSync type constant only exists from API 34; passing an unknown type
+        // on 12 and 13 is undefined behaviour, so older versions use the two argument
+        // overload and rely on the manifest foregroundServiceType declaration.
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
                 NOTIF_ID,
@@ -40,10 +43,10 @@ class KeepAliveService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(total: Int): Notification {
-        val text = if (total > 0) "正在处理 $total 张图片" else "正在处理图片"
+    private fun buildNotification(total: Int, s: Strings): Notification {
+        val text = if (total > 0) s.serviceProcessing(total) else s.serviceProcessingUnknown
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("图压")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setOngoing(true)
@@ -51,11 +54,11 @@ class KeepAliveService : Service() {
             .build()
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannel(s: Strings) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "压缩任务", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, s.serviceChannel, NotificationManager.IMPORTANCE_LOW)
                     .apply { setShowBadge(false) }
             )
         }

@@ -9,17 +9,17 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
- * 原地替换的事务日志。
+ * Transaction journal for in place replacement.
  *
- * 原地批处理的崩溃窗口不是「压坏了」，而是「新文件已经写好、旧文件还没来得及删」：
- * 轻则同一目录多出一份，重则用户以为源图没了。这里在改写前先落一条日志，
- * 改名/删除完成后再删日志；进程被杀后下次启动按日志收尾：
+ * The crash window of an in place batch is not a corrupt result but a new file already written while the old one is not deleted yet:
+ * at best a duplicate appears in the folder, at worst the user believes the source is gone. So a journal entry is written before the rewrite
+ * and removed after the rename or delete finishes; if the process is killed the next launch finishes the work from the journal:
  *
- * - 目标已完整写出 → 删掉仍在的源文件，保证最终只有一份；
- * - 目标没写出来 → 删临时文件，源文件原样保留；
- * - 只有临时文件、目标和源都没了 → 把临时文件改回目标，尽量救回成品。
+ * - target fully written: delete the source that still exists so exactly one copy remains;
+ * - target not written: delete the temporary file and keep the source untouched;
+ * - only a temporary file left with both target and source gone: rename it back to the target to rescue the result.
  *
- * 日志放在应用私有目录，不污染用户相册；记录绝对路径，不跟随符号链接。
+ * The journal lives in the app private folder so the gallery stays clean, and it stores absolute paths without following symlinks.
  */
 object InPlaceJournal {
 
@@ -33,7 +33,7 @@ object InPlaceJournal {
 
     private fun dir(context: Context) = File(context.filesDir, DIR_NAME)
 
-    /** 写盘前落日志并 fsync。返回的 File 在事务结束后必须 clear。 */
+    /** Writes the journal entry and fsyncs before touching bytes. The returned File must be cleared when the transaction ends. */
     fun prepare(
         context: Context,
         src: File,
@@ -62,7 +62,7 @@ object InPlaceJournal {
         runCatching { job?.delete() }
     }
 
-    /** 原子改名；失败时临时文件仍在，源文件不会被提前删。 */
+    /** Atomic rename; on failure the temporary file is still there and the source is never deleted early. */
     fun move(temp: File, target: File) {
         try {
             Files.move(
@@ -75,8 +75,8 @@ object InPlaceJournal {
     }
 
     /**
-     * 启动时收尾。只处理私有目录里尚未清除的日志，不扫全盘。
-     * 返回的数量用于日志与界面提示：completed=确认成品已落地，rolledBack=回退到源图。
+     * Startup cleanup. Only uncleared entries in the private folder are handled, no full scan.
+     * The counts feed the log and the UI: completed means the result landed, rolledBack means the source was restored.
      */
     fun recover(context: Context): Report {
         val d = dir(context)
@@ -91,7 +91,7 @@ object InPlaceJournal {
         d.listFiles()?.forEach { job ->
             val o = runCatching { JSONObject(job.readText(Charsets.UTF_8)) }.getOrNull()
             if (o == null) {
-                // 日志本身损坏时不动任何用户文件，只清掉坏日志，避免每启动都报同一处
+                // A broken journal entry never touches user files; only the bad entry is removed so the same warning is not reported on every launch
                 job.delete()
                 return@forEach
             }
@@ -104,7 +104,7 @@ object InPlaceJournal {
 
             val ok = runCatching {
                 when {
-                    // 目标已经完整存在：成品落地。源与目标不同则删源，最终只留一份。
+                    // The target exists completely, so the result landed. Delete the source when it differs from the target so one copy remains.
                     dst.isFile && (size <= 0 || dst.length() == size) -> {
                         if (!same && src.exists() && !src.delete()) {
                             false
@@ -115,13 +115,13 @@ object InPlaceJournal {
                             true
                         }
                     }
-                    // 目标不存在、源还在：写入前就中断了，源完好，仅清理临时文件。
+                    // The target is missing and the source is still there, so the interruption came before writing. The source is intact, only the temporary file is cleared.
                     src.exists() -> {
                         tmp.delete()
                         rolledBack++
                         true
                     }
-                    // 源也没了，只剩临时成品：把它改回目标，尽量救回一张完整图。
+                    // The source is gone too and only the temporary result remains, so rename it back to the target to rescue a complete image.
                     tmp.isFile && (size <= 0 || tmp.length() == size) -> {
                         move(tmp, dst)
                         if (mtime > 0) dst.setLastModified(mtime)
@@ -139,7 +139,7 @@ object InPlaceJournal {
         if (completed > 0 || rolledBack > 0 || unresolved > 0) {
             AppLog.w(
                 "RECOVER",
-                "原地批处理收尾：已确认成品 $completed · 回退源图 $rolledBack · 待人工检查 $unresolved"
+            "in-place batch recovery: completed $completed · source restored $rolledBack · needs review $unresolved",
             )
         }
         val r = Report(completed, rolledBack, unresolved)
