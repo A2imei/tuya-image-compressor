@@ -49,6 +49,9 @@ data class FileEntry(
 ) {
     val path: String get() = file.absolutePath
     val selectable: Boolean get() = isDir || isImage
+
+    /** Grouping key for type selection: jpg, jpeg and jfif all count as JPG. */
+    val typeKey: String get() = FileScan.typeKey(file)
 }
 
 /** In place batch result. Only the first few failures are kept so a huge failing batch cannot exhaust memory. */
@@ -332,6 +335,39 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         if (selected.isEmpty()) anchor = null
     }
 
+    /**
+     * Image types present in the current folder with their file counts. The three common types come first in a fixed
+     * order so the dialog does not shuffle its rows when the folder changes, the rest follow alphabetically.
+     */
+    fun currentTypes(): List<Pair<String, Int>> {
+        val counts = LinkedHashMap<String, Int>()
+        entries.forEach { e ->
+            if (!e.isDir && e.isImage) counts[e.typeKey] = (counts[e.typeKey] ?: 0) + 1
+        }
+        val first = listOf("JPG", "PNG", "WEBP")
+        return counts.entries
+            .sortedWith(compareBy({ first.indexOf(it.key).let { i -> if (i < 0) first.size else i } }, { it.key }))
+            .map { it.key to it.value }
+    }
+
+    /**
+     * Selects the current folder images whose type is in [types]. Image picks inside this folder are replaced so that
+     * choosing only JPG after Select all really leaves JPG only; folders and picks made in other folders are kept.
+     */
+    fun selectByTypes(types: Set<String>): Int {
+        val curImages = entries.filter { it.isImage }.map { it.path }.toSet()
+        val matches = entries.filter { it.isImage && it.typeKey in types }
+        if (matches.isEmpty()) {
+            message = s.nothingSelectable
+            return 0
+        }
+        val picked = matches.map { it.path }.toSet()
+        selected = (selected - curImages) + picked
+        val a = anchor
+        if (a == null || a !in selected) anchor = matches.first().path
+        return picked.size
+    }
+
     fun clearSelection() {
         selected = emptySet()
         anchor = null
@@ -547,6 +583,21 @@ object FileScan {
         if (!f.isFile) return false
         val ext = f.name.substringAfterLast('.', "").lowercase()
         return ext in IMAGE_EXT
+    }
+
+    /** Groups extensions that mean the same format, so jpg, jpeg and jfif are one selectable type. */
+    fun typeKey(f: File): String {
+        val ext = f.name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "jpg", "jpeg", "jfif" -> "JPG"
+            "png" -> "PNG"
+            "webp" -> "WEBP"
+            "gif" -> "GIF"
+            "bmp" -> "BMP"
+            "heic", "heif", "hif" -> "HEIF"
+            "avif" -> "AVIF"
+            else -> ext.uppercase()
+        }
     }
 
     fun list(dir: File, sort: FileSort = FileSort.Name, reverse: Boolean = false): List<FileEntry> {

@@ -226,7 +226,13 @@ interface Strings {
     val stopBtn: String
     val skipThis: String
     val selectAll: String
+    val selectAllShort: String
     val invertSel: String
+    val byType: String
+    val byTypeTitle: String
+    val byTypeHint: String
+    val byTypeEmpty: String
+    fun byTypeConfirm(n: Any?): String
     val startCompress: String
     val inPlaceFooter: String
     val imageLabel: String
@@ -803,7 +809,14 @@ object StringsZh : Strings {
     override val stopBtn: String = "中止"
     override val skipThis: String = "跳过本张"
     override val selectAll: String = "全选"
+    override val selectAllShort: String = "全选"
     override val invertSel: String = "反选"
+    override val byType: String = "按类型"
+    override val byTypeTitle: String = "按类型选择"
+    override val byTypeHint: String = "只选中当前目录里勾选类型的图片，可任意搭配；已选的其他文件夹保留"
+    override val byTypeEmpty: String = "当前目录没有图片"
+    override fun byTypeConfirm(n: Any?): String =
+        NoteText.fill("选中 {0} 张", listOf(n))
     override val startCompress: String = "开始压缩"
     override val inPlaceFooter: String = "原地替换：不新建副本；参数取主页/设置，输出目录不参与"
     override val imageLabel: String = "图片"
@@ -1394,7 +1407,14 @@ object StringsEn : Strings {
     override val stopBtn: String = "Stop"
     override val skipThis: String = "Skip this one"
     override val selectAll: String = "Select all"
+    override val selectAllShort: String = "All"
     override val invertSel: String = "Invert"
+    override val byType: String = "Type"
+    override val byTypeTitle: String = "Select by type"
+    override val byTypeHint: String = "Selects images of the checked types in this folder only, in any combination; picks made in other folders stay"
+    override val byTypeEmpty: String = "No images in this folder"
+    override fun byTypeConfirm(n: Any?): String =
+        NoteText.fill("Select {0}", listOf(n))
     override val startCompress: String = "Compress"
     override val inPlaceFooter: String = "In place: no copy is created; parameters come from home and settings, and the output folder is not used"
     override val imageLabel: String = "Image"

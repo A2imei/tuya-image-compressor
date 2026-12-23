@@ -89,6 +89,7 @@ fun FileBrowserScreen(
     var showThumb by remember { mutableStateOf(prefs.showThumb) }
     var treeOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
+    var typeOpen by remember { mutableStateOf(false) }
     var confirmStart by remember { mutableStateOf(false) }
     val report = vm.report
     val risk = InPlaceJournal.lastRecover
@@ -205,6 +206,10 @@ fun FileBrowserScreen(
         DirectoryTreeDialog(vm = vm, onDismiss = { treeOpen = false })
     }
 
+    if (typeOpen) {
+        TypeSelectDialog(vm = vm, onDismiss = { typeOpen = false })
+    }
+
     if (sortOpen) {
         SortDialog(
             initial = vm.sortMode,
@@ -312,6 +317,7 @@ fun FileBrowserScreen(
         FileActionBar(
             vm = vm,
             compact = compactMode,
+            onByType = { typeOpen = true },
             onStart = {
                 if (vm.selected.isEmpty()) {
                     messenger.post(s.swipeHint)
@@ -610,6 +616,71 @@ private fun FileThumb(entry: FileEntry, showThumb: Boolean) {
 }
 
 @Composable
+private fun TypeSelectDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit) {
+    val s = LocalStrings.current
+    val types = remember(vm.entries) { vm.currentTypes() }
+    var checked by remember(types) { mutableStateOf(types.map { it.first }.toSet()) }
+    val count = types.filter { it.first in checked }.sumOf { it.second }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(s.byTypeTitle) },
+        text = {
+            if (types.isEmpty()) {
+                Text(s.byTypeEmpty, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Column {
+                    types.forEach { (type, n) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    checked = if (type in checked) checked - type else checked + type
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = type in checked,
+                                onCheckedChange = { on ->
+                                    checked = if (on) checked + type else checked - type
+                                }
+                            )
+                            Text(type, style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                n.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        s.byTypeHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = count > 0,
+                onClick = {
+                    vm.selectByTypes(checked)
+                    onDismiss()
+                }
+            ) { Text(s.byTypeConfirm(count)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
+        }
+    )
+}
+
+@Composable
 private fun SortDialog(
     initial: FileSort,
     initialReverse: Boolean,
@@ -791,6 +862,7 @@ private fun TreeRow(label: String, path: String, current: Boolean, onClick: () -
 private fun FileActionBar(
     vm: FileBrowserViewModel,
     compact: Boolean,
+    onByType: () -> Unit,
     onStart: () -> Unit
 ) {
     val s = LocalStrings.current
@@ -840,7 +912,7 @@ private fun FileActionBar(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    s.selectAll,
+                                    s.selectAllShort,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -860,6 +932,25 @@ private fun FileActionBar(
                             ) {
                                 Text(
                                     s.invertSel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.outline)
+                            )
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clickable(onClick = onByType),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    s.byType,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
