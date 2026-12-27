@@ -1,10 +1,15 @@
 package cc.tpys
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -463,97 +471,156 @@ private fun FileRow(
     val s = LocalStrings.current
     val haptic = LocalHapticFeedback.current
     val threshold = with(LocalDensity.current) { 56.dp.toPx() }
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    else MaterialTheme.colorScheme.surface
+    val maxDrag = with(LocalDensity.current) { 96.dp.toPx() }
+    val startDrag = with(LocalDensity.current) { 6.dp.toPx() }
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(bg)
-            .pointerInput(entry.path, selecting) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var dx = 0f
-                    var dy = 0f
-                    var swiping = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        dx += change.positionChange().x
-                        dy += change.positionChange().y
-                        if (!swiping && dx > threshold && dx > abs(dy) * 1.5f) {
-                            swiping = true
+    // MT Manager style feedback: the row turns gray the moment the finger lands (touch is "caught"),
+    // slides along with the finger while swiping right (the gesture "follows"), and the selection is
+    // committed on release once the threshold is passed.
+    var pressed by remember(entry.path) { mutableStateOf(false) }
+    var dragging by remember(entry.path) { mutableStateOf(false) }
+    var rawDrag by remember(entry.path) { mutableFloatStateOf(0f) }
+    val dragX by animateFloatAsState(
+        targetValue = if (dragging) rawDrag else 0f,
+        animationSpec = if (dragging) snap() else spring(stiffness = Spring.StiffnessMediumLow),
+        label = "rowDragX"
+    )
+
+    val baseBg = MaterialTheme.colorScheme.surface
+    val selectBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    val pressBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    val dragRatio = (dragX / threshold).coerceIn(0f, 1f)
+    val bg = when {
+        selected -> selectBg
+        dragRatio > 0f -> lerp(baseBg, selectBg, dragRatio)
+        pressed -> pressBg
+        else -> baseBg
+    }
+
+    Box(Modifier.fillMaxWidth().background(bg)) {
+        // The check fades in on the left while the row is dragged, so a followed swipe shows what it is heading to.
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp)
+                .size(22.dp)
+                .alpha(dragRatio)
+                .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { Text("✓", color = MaterialTheme.colorScheme.primary) }
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = dragX }
+                .background(bg)
+                .pointerInput(entry.path, selecting) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        pressed = true
+                        var dx = 0f
+                        var dy = 0f
+                        var swiping = false
+                        var passed = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                dx += change.positionChange().x
+                                dy += change.positionChange().y
+                                if (!swiping) {
+                                    if (entry.selectable && dx > startDrag && dx > abs(dy) * 1.5f) {
+                                        swiping = true
+                                        dragging = true
+                                    } else if (abs(dy) > slop) {
+                                        // Vertical movement means the list is being scrolled, not a touch on this row.
+                                        pressed = false
+                                    }
+                                }
+                                if (swiping) {
+                                    change.consume()
+                                    rawDrag = dx.coerceIn(0f, maxDrag)
+                                    if (!passed && dx >= threshold) {
+                                        passed = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                }
+                                if (!change.pressed) break
+                            }
+                            if (swiping && dx >= threshold) onSwipe()
+                        } finally {
+                            pressed = false
+                            dragging = false
+                            rawDrag = 0f
                         }
-                        if (swiping) change.consume()
-                        if (!change.pressed) break
-                    }
-                    if (swiping && dx > threshold && entry.selectable) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSwipe()
                     }
                 }
-            }
-            .clickable {
-                when {
-                    selecting -> if (entry.selectable) onToggle() else Unit
-                    entry.isDir -> onOpenDir()
-                    entry.isImage -> onPreview()
-                    else -> Unit
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    when {
+                        selecting -> if (entry.selectable) onToggle() else Unit
+                        entry.isDir -> onOpenDir()
+                        entry.isImage -> onPreview()
+                        else -> Unit
+                    }
                 }
+                .alpha(if (entry.selectable) 1f else 0.5f)
+                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selecting || selected) {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surface
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline,
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) Text("✓", color = MaterialTheme.colorScheme.onPrimary)
+                }
+                Spacer(Modifier.width(8.dp))
             }
-            .alpha(if (entry.selectable) 1f else 0.5f)
-            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (selecting || selected) {
-            Box(
-                Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surface
-                    )
-                    .border(
-                        1.dp,
-                        if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline,
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) Text("✓", color = MaterialTheme.colorScheme.onPrimary)
+
+            FileThumb(entry = entry, showThumb = showThumb)
+
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(
+                    entry.file.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    when {
+                        entry.isDir -> s.folderLabel
+                        entry.isImage -> "${fmtSize(entry.file.length())} · ${extLabel(entry.file, s)}"
+                        else -> s.unsupportedSize(fmtSize(entry.file.length()))
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
-            Spacer(Modifier.width(8.dp))
-        }
 
-        FileThumb(entry = entry, showThumb = showThumb)
-
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(
-                entry.file.name,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                when {
-                    entry.isDir -> s.folderLabel
-                    entry.isImage -> "${fmtSize(entry.file.length())} · ${extLabel(entry.file, s)}"
-                    else -> s.unsupportedSize(fmtSize(entry.file.length()))
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
-
-        if (entry.isDir && selecting) {
-            TextButton(
-                onClick = onOpenDir,
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text(s.enter, style = MaterialTheme.typography.labelMedium)
+            if (entry.isDir && selecting) {
+                TextButton(
+                    onClick = onOpenDir,
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Text(s.enter, style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }
