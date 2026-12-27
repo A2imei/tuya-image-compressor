@@ -14,8 +14,8 @@ android {
         applicationId = "cc.tpys"
         minSdk = 31
         targetSdk = 37
-        versionCode = 83
-        versionName = "2.6.5"
+        versionCode = 84
+        versionName = "2.6.6"
 
         // Personal build: only the ABI of this phone
         ndk {

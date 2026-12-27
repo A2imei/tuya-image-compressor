@@ -8,13 +8,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -24,11 +27,9 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -39,12 +40,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -84,15 +87,22 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     val palette = remember(palettes, paletteId) { paletteById(paletteId, palettes) }
     var compactMode by rememberSaveable { mutableStateOf(prefs.compactMode) }
     val scope = rememberCoroutineScope()
-    // Messages from the view models and the screens land here. A snackbar wraps
-    // long text on as many lines as it needs, unlike a toast.
-    val snackbar = remember { SnackbarHostState() }
-    val messenger = remember(snackbar, scope) {
+    // Messages land in a banner at the top edge instead of a bottom snackbar. Both tabs keep their
+    // action bar (select all / invert / type / start, or open file / open folder) directly above the
+    // navigation bar, and a snackbar covered those buttons for ten seconds. The banner sits where
+    // nothing is tapped and leaves on its own, so dismissing it is never part of the flow.
+    var banner by remember { mutableStateOf<String?>(null) }
+    val messenger = remember(scope) {
         Messenger { text ->
             scope.launch {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar(text, withDismissAction = true, duration = SnackbarDuration.Long)
+                banner = text
             }
+        }
+    }
+    LaunchedEffect(banner) {
+        if (banner != null) {
+            delay(4000)
+            banner = null
         }
     }
 
@@ -118,14 +128,6 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
     CompositionLocalProvider(LocalStrings provides strings, LocalMessenger provides messenger) {
         TuyaTheme(themeMode = themeMode, palette = palette) {
             Scaffold(
-                snackbarHost = {
-                    SnackbarHost(snackbar) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
-                        )
-                    }
-                },
                 // Bottom insets belong to the bottom bar: while the keyboard is up the
                 // bar is not composed, content reaches the bottom edge and the action
                 // area floats above the keyboard with imePadding, so nothing is pushed.
@@ -286,7 +288,48 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                             }
                         )
                     }
+
+                    banner?.let { text ->
+                        TopBanner(
+                            text = text,
+                            onDismiss = { banner = null },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Message banner pinned to the top edge.
+ *
+ * It never covers the action bar above the navigation bar, wraps long translations on as many
+ * lines as needed (unlike a toast), closes itself after four seconds and can also be dismissed
+ * by tapping the label.
+ */
+@Composable
+private fun TopBanner(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val s = LocalStrings.current
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shadowElevation = 4.dp
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            TextButton(onClick = onDismiss) {
+                Text(s.close, color = MaterialTheme.colorScheme.inversePrimary)
             }
         }
     }
