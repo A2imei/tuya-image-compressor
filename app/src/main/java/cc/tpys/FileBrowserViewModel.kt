@@ -148,7 +148,12 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun initialDir(): File {
         val saved = browseSp.getString("last_dir", null)?.let(::File)
-        if (saved != null && saved.isDirectory && saved.canRead()) return saved
+        // A saved Android container (/storage/emulated and friends) reports canRead but never lists, so it is not restored
+        if (saved != null && saved.isDirectory && saved.canRead() &&
+            !isSystemContainer(saved) && FileScan.volumeRootOf(saved) != null
+        ) {
+            return saved
+        }
         return Environment.getExternalStorageDirectory()
     }
 
@@ -224,13 +229,35 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openDir(dir: File) {
         if (!dir.isDirectory) return
-        if (dir.absolutePath == currentDir.absolutePath) return
+        // /storage and /storage/emulated only carry x permission: they list fine as a name but fail as a folder
+        if (isSystemContainer(dir)) return
+        val same = dir.absolutePath == currentDir.absolutePath
+        // Tapping the current folder while its listing failed is a retry, not a no-op
+        if (same && listError == null) return
         load(dir)
     }
 
+    /** True when the folder is a container such as / or /storage that Android will never list. */
+    private fun isSystemContainer(f: File): Boolean {
+        val p = f.absolutePath
+        return p == "/" || p == "/storage" || p == "/storage/emulated"
+    }
+
+    /** False at a volume root (and at /storage), so the app cannot climb into a folder it has no access to. */
+    fun canGoUp(): Boolean {
+        if (isSystemContainer(currentDir)) return false
+        val p = currentDir.parentFile ?: return false
+        if (p.absolutePath == currentDir.absolutePath) return false
+        return !isSystemContainer(p)
+    }
+
     fun goUp() {
+        if (!canGoUp()) {
+            // An unreadable listing stays on screen otherwise; the only way back is to reload the same folder
+            if (listError != null) load(currentDir)
+            return
+        }
         val p = currentDir.parentFile ?: return
-        if (p.absolutePath == currentDir.absolutePath) return
         load(p)
     }
 

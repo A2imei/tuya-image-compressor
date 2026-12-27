@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
@@ -103,8 +104,9 @@ fun FileBrowserScreen(
     val risk = InPlaceJournal.lastRecover
 
     LaunchedEffect(Unit) { vm.init() }
-    // Never let hardware back cancel a running batch; in multi select mode leave the selection first, otherwise go up one folder
-    BackHandler(enabled = vm.isSelecting() || vm.currentDir.parentFile != null) {
+    // Never let hardware back cancel a running batch; in multi select mode leave the selection first, otherwise go up one
+    // folder. At a volume root the key must fall through to the system instead of being swallowed.
+    BackHandler(enabled = vm.isSelecting() || vm.canGoUp()) {
         if (vm.isSelecting()) vm.clearSelection() else vm.goUp()
     }
 
@@ -283,7 +285,12 @@ fun FileBrowserScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(vm.listError!!, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { vm.goUp() }) { Text(s.goUp) }
+                    Row {
+                        TextButton(onClick = { vm.refresh() }) { Text(s.refresh) }
+                        if (vm.canGoUp()) {
+                            TextButton(onClick = { vm.goUp() }) { Text(s.goUp) }
+                        }
+                    }
                 }
                 vm.loading && vm.entries.isEmpty() -> Text(
                     s.readingDir,
@@ -350,10 +357,12 @@ private fun PathHeader(
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { vm.goUp() },
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            ) { Text("↑", style = MaterialTheme.typography.titleLarge) }
+            if (vm.canGoUp()) {
+                TextButton(
+                    onClick = { vm.goUp() },
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) { Text("↑", style = MaterialTheme.typography.titleLarge) }
+            }
 
             Row(
                 Modifier.weight(1f).horizontalScroll(scroll),
@@ -478,6 +487,17 @@ private fun FileRow(
     // slides along with the finger while swiping right (the gesture "follows"), and the selection is
     // committed on release once the threshold is passed.
     var pressed by remember(entry.path) { mutableStateOf(false) }
+    // The gray tint waits 230 ms before showing, otherwise a fast vertical scroll lights up every row it passes. The
+    // drag itself still follows the finger from the first pixel.
+    var pressTint by remember(entry.path) { mutableStateOf(false) }
+    LaunchedEffect(pressed) {
+        if (pressed) {
+            delay(230)
+            if (pressed) pressTint = true
+        } else {
+            pressTint = false
+        }
+    }
     var dragging by remember(entry.path) { mutableStateOf(false) }
     var rawDrag by remember(entry.path) { mutableFloatStateOf(0f) }
     val dragX by animateFloatAsState(
@@ -493,7 +513,7 @@ private fun FileRow(
     val bg = when {
         selected -> selectBg
         dragRatio > 0f -> lerp(baseBg, selectBg, dragRatio)
-        pressed -> pressBg
+        pressTint -> pressBg
         else -> baseBg
     }
 
