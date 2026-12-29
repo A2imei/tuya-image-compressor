@@ -4,7 +4,7 @@
 
 An entirely offline batch image compressor for Android. The app does not declare the `INTERNET` permission: every image is processed on the device. The interface ships with both Chinese and English text in a single package, switchable from inside the app.
 
-> Current version **2.6.3** (versionCode 81), `minSdk 31`, `arm64-v8a` only.
+> Current version **2.6.6** (versionCode 84), `minSdk 31`, `arm64-v8a` only.
 
 ## Two paths: the classic home flow and the 2.6 in-place flow on the Files tab
 
@@ -39,9 +39,9 @@ The Files tab inverts that order: **choose the images in a file-manager-like vie
 ### Muscle memory from MT Manager, inside a compressor
 
 - Start from internal storage or SD card root and descend level by level; breadcrumbs, a folder tree, refresh and a thumbnail toggle sit at the top.
-- **Swipe right** on an item to enter multi-select, tap other items to add or remove, swipe right on another item to select a range.
+- **Swipe right** on an item to enter multi-select, tap other items to add or remove, swipe right on another item to select a range. The row turns gray a moment after the finger lands, slides along with a rightward swipe while a check fades in on the left, and only commits on release.
 - Selection is **kept across folders**: go up, descend elsewhere, tick more, nothing is lost.
-- Selecting a folder expands every image inside recursively; `Select all` / `Invert` only apply to the current folder.
+- Selecting a folder expands every image inside recursively; `Select all` / `Invert` / `Type` only apply to the current folder.
 - Folders always sort before files, and reverse sorting only flips order inside each group.
 - Tapping the Files tab again jumps between the top and the bottom of the list, same as the home tab, so long folders need no scrolling marathon.
 
@@ -110,7 +110,7 @@ The palette list grew from seven to nine and now fills three full rows. The last
 - one accent is enough: light container, dark primary, dark container and secondary tones are derived from it by mixing with white or black, so there are no six values to fill in;
 - saving repaints and remembers the palette for the next launch.
 
-## Changelog 2.6.0 – 2.6.3
+## Changelog 2.6.0 – 2.6.6
 
 **2.6.0**
 
@@ -138,6 +138,23 @@ The palette list grew from seven to nine and now fills three full rows. The last
 - Palettes extended to nine and the grid is now full; two of them are user-colored (hue / saturation / brightness sliders, one accent deriving the whole scheme).
 - The default marker on the Classic card became a muted label on the same line as its name instead of a stray second line.
 - New in-app language setting: follow system / Chinese / English, applied instantly, independent of the system app-language screen.
+
+**2.6.4**
+
+- New `Type` selection on the Files tab: lists the image types actually present in the current folder with counts (JPG groups jpg / jpeg / jfif, HEIF groups heic / heif / hif); pick any combination to select those files. It only rewrites image picks in the current folder.
+- Swipe-to-select got live feedback: the row turns gray on press, follows the finger while a check fades in on the left, ticks once at the threshold, commits on release, and springs back below it.
+- Vertical scrolling no longer flashes gray or drags rows.
+
+**2.6.5**
+
+- The gray press tint now waits 230 ms after the finger lands, so fast scrolling no longer lights up every row; swiping still follows the finger from the first pixel.
+- Folder boundary fixes: container paths such as `/`, `/storage` and `/storage/emulated` can no longer be entered or restored from history; the up arrow is hidden at a volume root and the back key goes back to the system there.
+- The error page gained a Refresh action, and tapping the folder you are already in from the folder tree reloads it instead of doing nothing.
+
+**2.6.6**
+
+- Messages moved from a bottom Snackbar to a top banner, so they no longer cover the action row (Open file / Open folder, and Select all / Invert / Type / Start).
+- A message closes itself after four seconds and can also be dismissed at once from its Close button; long text keeps wrapping freely.
 
 ## Core features
 
@@ -214,6 +231,15 @@ The JKS file and its passwords never enter the repository or a chat log; each ma
 - `TUYA_STORE_PASSWORD`
 - `TUYA_KEY_ALIAS`
 - `TUYA_KEY_PASSWORD`
+
+Cutting a release:
+
+1. bump `versionCode` / `versionName` in `app/build.gradle.kts`;
+2. add `release-notes/v<versionName>.md` (the file name matches the tag; CI uses it as the release body, so `v2.6.6.md` goes with tag `v2.6.6`);
+3. commit and push `main`, then tag and push the tag: `git tag v<versionName>` → `git push origin v<versionName>`;
+4. Actions builds the Rust core, assembles the signed APK, verifies the signature with `apksigner`, and publishes the APK, its `.sha256` and that notes file as a Release titled "图压 v<versionName>".
+
+After a release, editing `release-notes/*.md` on `main` is enough: `.github/workflows/sync-release-notes.yml` refreshes the release body from the file, no manual web editing needed.
 
 Generate the Base64 in PowerShell:
 
