@@ -2,20 +2,18 @@
 
 [简体中文](README.md) | **English**
 
-An entirely offline batch image compressor for Android. The app does not declare the `INTERNET` permission: every image is processed on the device. The interface ships with both Chinese and English text in a single package, switchable from inside the app.
+An entirely offline batch image compressor for Android: no `INTERNET` permission, every image is processed on the device. `minSdk 31`, `arm64-v8a` only; Chinese and English text ship in one package and can be switched inside the app.
 
-> Current version **2.6.6** (versionCode 84), `minSdk 31`, `arm64-v8a` only.
+See [Releases](https://github.com/A2imei/tuya-image-compressor/releases) for version updates.
 
-## Two paths: the classic home flow and the 2.6 in-place flow on the Files tab
+## Two ways to use it: classic flow (Home) and in-place flow (Files tab)
 
-2.6 **does not replace** the original workflow. Both paths share the same Rust core and the same parameter panel; pick the one that fits the job:
+Both paths share the same Rust core and parameter panel; pick the one that fits the job:
 
 - **Home · classic flow**: pick files or folders, set format, quality and max size, compress into the output folder from settings. Originals stay untouched, which suits exports, sharing and fixed-spec output.
-- **Files tab · 2.6 in-place flow**: browse the whole device like a file manager, swipe to multi-select, and write results back into the source folder. The moment compression ends, the tidying is done too.
+- **Files tab · in-place flow**: browse the whole device like a file manager, swipe to multi-select, and write results back into the source folder. The moment compression ends, the tidying is done too.
 
-The home screen is still a complete entry point; the classic flow is neither hidden nor demoted to a "compatibility mode". The Files tab is simply another way to batch-organize.
-
-| Step | Home · classic | Files tab · 2.6 in-place |
+| Step | Home · classic | Files tab · in-place |
 | --- | --- | --- |
 | Pick | "Files / Folder" at the bottom, or the system picker | Whole-device browsing, swipe to multi-select, selection kept across folders |
 | Params | Format, quality, max size, WebP mode, presets | The same panel, identical rules |
@@ -28,26 +26,21 @@ The home screen is still a complete entry point; the classic flow is neither hid
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="docs/screenshots/files.webp" width="230" alt="Files tab: browsing and in-place compression">
 </p>
-<p align="center"><sub>Left: the classic home flow, originals untouched, output to a chosen folder　Right: the 2.6 Files tab, browse then replace in place</sub></p>
+<p align="center"><sub>Left: the classic home flow, originals untouched, output to a chosen folder　Right: the Files tab, browse then replace in place</sub></p>
 
-## Files tab: compression stops creating a second pile of files
+## Files tab · in-place workflow
 
-The classic flow has an organizing cost: pick from the gallery, wait for output in another folder, compare gallery against output back and forth, then overwrite or delete originals by hand. Ten seconds of compression, ten minutes of tidying.
+**MT Manager muscle memory, inside a compressor**:
 
-The Files tab inverts that order: **choose the images in a file-manager-like view first, and compression writes straight back into the same folder. The moment it finishes, the tidying is finished as well.** The folder tree is unchanged, files never move, and no extra copies appear waiting to be cleaned up.
-
-### Muscle memory from MT Manager, inside a compressor
-
-- Start from internal storage or SD card root and descend level by level; breadcrumbs, a folder tree, refresh and a thumbnail toggle sit at the top.
-- **Swipe right** on an item to enter multi-select, tap other items to add or remove, swipe right on another item to select a range. The row turns gray a moment after the finger lands, slides along with a rightward swipe while a check fades in on the left, and only commits on release.
+- Start from internal storage or SD card root and descend level by level; breadcrumbs, a folder tree, refresh and a thumbnail toggle sit at the top. A volume root is the top level, the app never climbs past it.
+- **Swipe right** on an item to enter multi-select, tap other items to add or remove, swipe right on another item to select a range. The row turns gray a moment after the finger lands, slides along with a rightward swipe while a check fades in on the left, ticks once at the threshold, and only commits on release.
 - Selection is **kept across folders**: go up, descend elsewhere, tick more, nothing is lost.
-- Selecting a folder expands every image inside recursively; `Select all` / `Invert` / `Type` only apply to the current folder.
+- Selecting a folder expands every image inside recursively; `Select all` / `Invert` / `Type` only apply to the current folder (`Type` lists the image types actually present in that folder with counts; pick any combination to select them).
 - Folders always sort before files, and reverse sorting only flips order inside each group.
 - Tapping the Files tab again jumps between the top and the bottom of the list, same as the home tab, so long folders need no scrolling marathon.
+- A failed listing offers Refresh to retry the current folder.
 
-### In-place replace is not just "overwrite"
-
-"Start" on the Files tab does not copy images to the output folder; it runs a small transaction per image:
+**In-place replace is not just "overwrite"**; it runs a small transaction per image:
 
 1. write a temporary file in the source folder and `fsync` it after a complete write;
 2. verify the new file really decodes, so bad bytes never replace a good image;
@@ -62,17 +55,7 @@ Consequently:
 - if the process is killed midway, the next launch finishes the job from the journal: a completed output removes the leftover source, an unfinished one rolls back to the source, so the folder ends up with exactly one correct copy;
 - the output folder equals the source folder; file names still follow the output naming rules, and with "keep original extension" the content can be replaced under the original name.
 
-### Sorting: date order at the root, name order inside a folder
-
-The 2.6.1 sort dialog is a 2×2 layout: `By name` / `By date` / `By size` / `By type`, plus "Reverse order".
-
-What matters more is **"Only in this folder"**:
-
-- checked, the order is remembered for the current folder only;
-- unchecked, it becomes the global order and clears every per-folder override;
-- it enables the common pattern of "date descending at the root to find recently changed folders, name ascending inside them to read images".
-
-Sorting persists per absolute folder path and survives force-stop and relaunch; reopening the dialog restores both the order and the checkbox state of the current folder.
+**Sorting** is a 2×2 layout of four orders (`By name` / `By date` / `By size` / `By type`) plus "Reverse order"; with "Only in this folder" checked the order is remembered for the current folder only, unchecked it becomes the global order and clears per-folder overrides. Sorting persists per absolute folder path and survives force-stop and relaunch.
 
 ## Settings and processing
 
@@ -94,67 +77,11 @@ The three settings pages map to three trade-offs: where output lands, how lists 
 - **Performance**: up to four small images in parallel; m4 is balanced, m6 searches harder — about seven times slower and a few percent smaller, which suits a handful of large images.
 - **Encoding**: WebP supports lossy, near-lossless, lossless and automatic per content; PNG output optionally runs a second oxipng lossless pass; `sharp_yuv` improves colored text and thin edges; images under 50 KB can skip the WebP conversion to avoid a second generation loss.
 
-## Bilingual interface and palettes (2.6.2 / 2.6.3)
+## Bilingual interface and palettes
 
-Since 2.6.2 the interface text no longer relies on `values-en` resources but on a Kotlin `Strings` interface with `StringsZh` and `StringsEn` tables: a missing translation fails the build, so English can never quietly fall back to Chinese.
-
-Since 2.6.3 the language is chosen inside the app, with no trip to the system "App languages" screen:
-
-- Settings → Language: `Follow system` / `中文` / `English`, applied immediately;
-- the choice is stored in app preferences and shared by the interface, messages, notifications and the foreground service, so Chinese screens with English notifications cannot happen;
-- the launcher label still follows the system language, which the app cannot override.
-
-The palette list grew from seven to nine and now fills three full rows. The last two cards are **custom palettes**:
-
-- select `Custom 1` / `Custom 2` and an "Adjust color" entry appears under the grid; it opens hue, saturation and brightness sliders with a live preview of light primary, dark backdrop and dark primary;
-- one accent is enough: light container, dark primary, dark container and secondary tones are derived from it by mixing with white or black, so there are no six values to fill in;
-- saving repaints and remembers the palette for the next launch.
-
-## Changelog 2.6.0 – 2.6.6
-
-**2.6.0**
-
-- New Files tab: whole-device browsing, breadcrumbs, folder tree, thumbnail toggle.
-- Swipe multi-select, range selection, selection kept across folders, select all / invert.
-- New in-place batch compression: same-folder temp file, header verification, atomic replace, journal and startup recovery.
-- Sorting became folder-first with four orders and reverse support.
-
-**2.6.1**
-
-- Tapping the Files tab again jumps between list top and bottom.
-- Sort dialog reworked into a 2×2 layout.
-- New "Only in this folder" with per-folder persisted sorting.
-- Reopening the sort dialog restores the per-folder state.
-
-**2.6.2**
-
-- Fully bilingual interface in one package, with both tables enforced at compile time.
-- Chip rows that could not hold long English labels now wrap instead of turning into vertical strips.
-- Messages moved from Toast to Snackbar: Android 12 caps toasts at two lines and truncated long translations.
-- Missing spaces at English string joins fixed.
-
-**2.6.3**
-
-- Palettes extended to nine and the grid is now full; two of them are user-colored (hue / saturation / brightness sliders, one accent deriving the whole scheme).
-- The default marker on the Classic card became a muted label on the same line as its name instead of a stray second line.
-- New in-app language setting: follow system / Chinese / English, applied instantly, independent of the system app-language screen.
-
-**2.6.4**
-
-- New `Type` selection on the Files tab: lists the image types actually present in the current folder with counts (JPG groups jpg / jpeg / jfif, HEIF groups heic / heif / hif); pick any combination to select those files. It only rewrites image picks in the current folder.
-- Swipe-to-select got live feedback: the row turns gray on press, follows the finger while a check fades in on the left, ticks once at the threshold, commits on release, and springs back below it.
-- Vertical scrolling no longer flashes gray or drags rows.
-
-**2.6.5**
-
-- The gray press tint now waits 230 ms after the finger lands, so fast scrolling no longer lights up every row; swiping still follows the finger from the first pixel.
-- Folder boundary fixes: container paths such as `/`, `/storage` and `/storage/emulated` can no longer be entered or restored from history; the up arrow is hidden at a volume root and the back key goes back to the system there.
-- The error page gained a Refresh action, and tapping the folder you are already in from the folder tree reloads it instead of doing nothing.
-
-**2.6.6**
-
-- Messages moved from a bottom Snackbar to a top banner, so they no longer cover the action row (Open file / Open folder, and Select all / Invert / Type / Start).
-- A message closes itself after four seconds and can also be dismissed at once from its Close button; long text keeps wrapping freely.
+- Interface text lives in a Kotlin `Strings` interface with `StringsZh` and `StringsEn` tables: a missing translation fails the build, so English can never quietly fall back to Chinese; long English labels wrap instead of collapsing into strips.
+- Settings → Language: `Follow system` / `中文` / `English`, applied immediately; the interface, messages, notifications and foreground service all follow the same choice, so Chinese screens with English notifications cannot happen (the launcher label still follows the system language).
+- Nine palettes fill three rows; the last two cards are `Custom 1` / `Custom 2`: pick one accent, fine-tune hue, saturation and brightness with live preview, and the light container, dark primary, dark container and secondary tones are derived by mixing with white or black. Saving repaints and remembers the palette.
 
 ## Core features
 
@@ -221,7 +148,7 @@ keytool -list -v -keystore tuya.jks | grep SHA-256
 apksigner verify --print-certs app-release.apk   # check the artifact as well
 ```
 
-The JKS file and its passwords never enter the repository or a chat log; each machine keeps the same `tuya.jks` locally, or CI decodes it from `TUYA_KEYSTORE_BASE64`.
+The JKS file and its passwords never enter the repository or a chat log; each build machine keeps the same `tuya.jks` locally, or CI decodes it from `TUYA_KEYSTORE_BASE64`.
 
 ### GitHub Releases
 
@@ -235,7 +162,7 @@ The JKS file and its passwords never enter the repository or a chat log; each ma
 Cutting a release:
 
 1. bump `versionCode` / `versionName` in `app/build.gradle.kts`;
-2. add `release-notes/v<versionName>.md` (the file name matches the tag; CI uses it as the release body, so `v2.6.6.md` goes with tag `v2.6.6`);
+2. add `release-notes/v<versionName>.md` (the file name matches the tag; CI uses it as the release body, so tag `v1.2.3` goes with `release-notes/v1.2.3.md`);
 3. commit and push `main`, then tag and push the tag: `git tag v<versionName>` → `git push origin v<versionName>`;
 4. Actions builds the Rust core, assembles the signed APK, verifies the signature with `apksigner`, and publishes the APK, its `.sha256` and that notes file as a Release titled "图压 v<versionName>".
 
@@ -244,7 +171,7 @@ After a release, editing `release-notes/*.md` on `main` is enough: `.github/work
 Generate the Base64 in PowerShell:
 
 ```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\ak\keys\tuya.jks")) | Set-Clipboard
+[Convert]::ToBase64String([IO.File]::ReadAllBytes(".\tuya.jks")) | Set-Clipboard
 ```
 
 Signing advice: upgrading an installed copy in place requires the same release key; a new key forces an uninstall and reinstall. If upgrade compatibility does not matter, generate a dedicated key for public releases and back it up offline.
