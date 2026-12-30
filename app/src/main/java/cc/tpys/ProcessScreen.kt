@@ -91,7 +91,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -137,8 +136,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
+import kotlin.math.round
 import kotlin.math.roundToInt
 import java.io.File
 import java.util.Locale
@@ -279,6 +277,8 @@ fun ProcessScreen(
     // Keys are used instead of indexes because indexes shift during a reorder while a key always points at the same item.
     var draggingKey by remember { mutableStateOf<String?>(null) }
     val dragY = remember { mutableFloatStateOf(0f) }
+    val reorderStartIndex = remember { mutableIntStateOf(-1) }
+    val reorderTargetIndex = remember { mutableIntStateOf(-1) }
     // Row height is reported by item zero, since rows share one height in multi select; 0 means dragging is not available yet
     val rowHeightPx = remember { mutableFloatStateOf(0f) }
     val haptic = LocalHapticFeedback.current
@@ -289,6 +289,8 @@ fun ProcessScreen(
         vm.homeSelectAnchor = null
         draggingKey = null
         dragY.floatValue = 0f
+        reorderStartIndex.intValue = -1
+        reorderTargetIndex.intValue = -1
     }
 
     // Right swipe range multi-select, identical semantics to the file browser:
@@ -725,17 +727,28 @@ fun ProcessScreen(
                         }
                     }
                     itemsIndexed(vm.items, key = { _, it -> it.key }) { index, item ->
-                        // Measure the whole slot including the divider so row stride matches LazyColumn placement 1:1.
-                        // The dragged row disables its own placement animation and follows the finger via translationY instead.
+                        // Reorder never mutates the list until release: translations are applied in graphicsLayer (draw-only,
+                        // zero per-frame recomposition, zero item disposal, zero fade/placement animation) and committed once on release.
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .zIndex(if (item.key == draggingKey) 2f else 0f)
+                                .graphicsLayer {
+                                    if (item.key == draggingKey) {
+                                        translationY = dragY.floatValue
+                                    } else {
+                                        val si = reorderStartIndex.intValue
+                                        val ti = reorderTargetIndex.intValue
+                                        val rh = rowHeightPx.floatValue
+                                        translationY = when {
+                                            si < 0 || rh <= 0f -> 0f
+                                            index in (si + 1)..ti -> -rh
+                                            index in ti until si -> rh
+                                            else -> 0f
+                                        }
+                                    }
+                                }
                                 .onSizeChanged { rowHeightPx.floatValue = it.height.toFloat() }
-                                .animateItem(
-                                    placementSpec = if (item.key == draggingKey) null
-                                                    else spring(stiffness = Spring.StiffnessHigh)
-                                )
                         ) {
                             ItemRow(
                                 item = item,
@@ -750,35 +763,37 @@ fun ProcessScreen(
                                 progressEnabled = itemProgress && !vm.parallelActive,
                                 dragEnabled = selecting && !vm.running,
                                 dragging = item.key == draggingKey,
-                                dragOffsetY = if (item.key == draggingKey) dragY.floatValue else 0f,
                                 onDragStart = {
-                                    draggingKey = item.key
-                                    dragY.floatValue = 0f
+                                    val si = vm.items.indexOfFirst { it.key == item.key }
+                                    if (si >= 0) {
+                                        draggingKey = item.key
+                                        reorderStartIndex.intValue = si
+                                        reorderTargetIndex.intValue = si
+                                        dragY.floatValue = 0f
+                                    }
                                 },
-                                onDragDelta = { dy ->
-                                    dragY.floatValue += dy
+                                onDragDelta = { totalDy ->
                                     val rh = rowHeightPx.floatValue
-                                    if (rh > 0f) {
-                                        val from = vm.items.indexOfFirst { it.key == item.key }
-                                        if (from >= 0) {
-                                            // Nearest slot to where the finger is: crossing half a row swaps into that row,
-                                            // so on release the item already sits in the row under the finger.
-                                            val raw = dragY.floatValue / rh
-                                            val step = if (raw >= 0f) floor(raw + 0.5f).toInt()
-                                                       else ceil(raw - 0.5f).toInt()
-                                            val to = if (step != 0) (from + step).coerceIn(0, vm.items.lastIndex) else from
-                                            if (to != from) {
-                                                vm.moveItem(from, to)
-                                                dragY.floatValue -= (to - from) * rh
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            }
-                                            // Keep the dragged row within a half row of the list edges instead of floating off.
-                                            dragY.floatValue = dragY.floatValue.coerceIn(-rh * 0.5f, rh * 0.5f)
+                                    val si = reorderStartIndex.intValue
+                                    if (rh > 0f && si >= 0) {
+                                        val clamped = totalDy.coerceIn(-si * rh, (vm.items.lastIndex - si) * rh)
+                                        dragY.floatValue = clamped
+                                        val ti = (si + round(clamped / rh).toInt()).coerceIn(0, vm.items.lastIndex)
+                                        if (ti != reorderTargetIndex.intValue) {
+                                            reorderTargetIndex.intValue = ti
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         }
                                     }
                                 },
                                 onDragEnd = {
+                                    val si = reorderStartIndex.intValue
+                                    val ti = reorderTargetIndex.intValue
+                                    if (si in vm.items.indices && ti in vm.items.indices && si != ti) {
+                                        vm.moveItem(si, ti)
+                                    }
                                     draggingKey = null
+                                    reorderStartIndex.intValue = -1
+                                    reorderTargetIndex.intValue = -1
                                     dragY.floatValue = 0f
                                 },
                                 onClick = {
@@ -1617,7 +1632,6 @@ private fun ItemRow(
     progressEnabled: Boolean,
     dragEnabled: Boolean,
     dragging: Boolean,
-    dragOffsetY: Float,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -1668,10 +1682,7 @@ private fun ItemRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                translationX = dragX
-                translationY = if (dragging) dragOffsetY else 0f
-            }
+            .graphicsLayer { translationX = dragX }
             .background(rowContentBg)
             .pointerInput(item.key, swipeSelectEnabled) {
                 if (!swipeSelectEnabled) return@pointerInput
@@ -1805,7 +1816,6 @@ private fun ItemRow(
                             val startX = down.position.x
                             val startY = down.position.y
                             var started = false
-                            var lastY = startY
                             try {
                                 while (true) {
                                     val event = awaitPointerEvent()
@@ -1822,9 +1832,8 @@ private fun ItemRow(
                                         }
                                     } else {
                                         change.consume()
-                                        onDragDelta(change.position.y - lastY)
+                                        onDragDelta(change.position.y - startY)
                                     }
-                                    lastY = change.position.y
                                 }
                             } finally {
                                 if (started) onDragEnd()
