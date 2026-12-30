@@ -103,6 +103,9 @@ pub struct Options {
     /// Copy the input ICC profile to the output (see the icc module). Off by default: dropping it
     /// noticeably shrinks files; wide-gamut photos need it enabled by hand.
     pub keep_icc: bool,
+    /// Linear brightness offset added to luma / RGB channels, -60..=60. 0 = untouched.
+    /// Alpha is never modified and single-channel grayscale stays single-channel.
+    pub brightness: i32,
 }
 
 impl Default for Options {
@@ -120,6 +123,7 @@ impl Default for Options {
             webp_method: 4,
             sharp_yuv: false,
             keep_icc: false,
+            brightness: 0,
         }
     }
 }
@@ -541,6 +545,49 @@ fn splice_exif(out: &mut Vec<u8>, app1: &[u8]) {
 
 // ---------------------------------------------------------------- JPEG
 
+/// Applies a linear brightness offset in place (-60..=60 pixels levels per unit).
+///
+/// RGB / luma channels are shifted by `value` and clamped to 0..=255; alpha channels are left
+/// untouched and grayscale images keep their single channel so single-channel JPEG output
+/// and PNG sizes do not inflate. `0` is a strict no-op.
+pub fn apply_brightness(img: &mut DynamicImage, value: i32) {
+    let value = value.clamp(-60, 60);
+    if value == 0 {
+        return;
+    }
+    #[inline]
+    fn add(c: &mut u8, v: i32) {
+        *c = (*c as i32 + v).clamp(0, 255) as u8;
+    }
+    match img {
+        DynamicImage::ImageLuma8(b) => {
+            for p in b.pixels_mut() {
+                add(&mut p.0[0], value);
+            }
+        }
+        DynamicImage::ImageLumaA8(b) => {
+            for p in b.pixels_mut() {
+                add(&mut p.0[0], value);
+            }
+        }
+        DynamicImage::ImageRgb8(b) => {
+            for p in b.pixels_mut() {
+                for c in &mut p.0[..3] {
+                    add(c, value);
+                }
+            }
+        }
+        DynamicImage::ImageRgba8(b) => {
+            for p in b.pixels_mut() {
+                for c in &mut p.0[..3] {
+                    add(c, value);
+                }
+            }
+        }
+        other => *other = other.brighten(value),
+    }
+}
+
 fn compress_jpeg(input: &[u8], opts: &Options) -> Result<Compressed, Error> {
     let mut dec =
         mozjpeg::Decompress::new_mem(input).map_err(|e| Error::Decode(e.to_string()))?;
@@ -646,7 +693,8 @@ fn compress_jpeg(input: &[u8], opts: &Options) -> Result<Compressed, Error> {
 
     // Orientation correction always runs: disabling "keep EXIF" only stops metadata writes,
     // and skipping rotation too would leave portrait shots sideways with no Orientation left.
-    let img = apply_orientation(img, orientation);
+    let mut img = apply_orientation(img, orientation);
+    apply_brightness(&mut img, opts.brightness);
     checkpoint(78)?;
 
     // Screenshots and colored text go 4:4:4, photos 4:2:0. Decided once, never during the size search.
@@ -1015,6 +1063,8 @@ fn compress_generic(
     }
 
     // The input ICC is only read when enabled, saving one segment scan
+    apply_brightness(&mut img, opts.brightness);
+
     let mut profile = if opts.keep_icc { icc::extract(input, in_fmt) } else { None };
     // The GRAY tag only matters when the curve was not baked and the output is still single channel
     if let Some(p) = profile.as_deref() {
@@ -1139,7 +1189,8 @@ pub fn compress_pixels(mut px: Pixels, opts: &Options) -> Result<Compressed, Err
     } else {
         (tw, th)
     };
-    let img = resize_owned(img, tw, th, filter)?;
+    let mut img = resize_owned(img, tw, th, filter)?;
+    apply_brightness(&mut img, opts.brightness);
     let (ow, oh) = (img.width(), img.height());
     checkpoint(68)?;
 
@@ -1468,3 +1519,64 @@ fn compress_inner(input: &[u8], opts: &Options) -> Result<Compressed, Error> {
 
 #[allow(dead_code)]
 fn _assert_encoder_trait<T: ImageEncoder>() {}
+
+#[cfg(test)]
+mod brightness_tests {
+    use super::*;
+
+    #[test]
+    fn brightness_clamps_rgb_and_preserves_alpha() {
+        let mut buf = image::RgbaImage::from_raw(2, 1, vec![10, 100, 250, 40, 250, 128, 5, 200]).unwrap();
+        let mut img = DynamicImage::ImageRgba8(std::mem::take(&mut buf));
+        apply_brightness(&mut img, 20);
+        let px = img.to_rgba8().into_raw();
+        assert_eq!(px, vec![30, 120, 255, 40, 255, 148, 25, 200]);
+        apply_brightness(&mut img, -60);
+        apply_brightness(&mut img, -60);
+        let px = img.to_rgba8().into_raw();
+        assert_eq!(px, vec![0, 0, 135, 40, 135, 28, 0, 200]);
+    }
+
+    #[test]
+    fn brightness_zero_is_noop_and_keeps_grayscale_single_channel() {
+        let mut img = DynamicImage::ImageLuma8(image::GrayImage::from_raw(2, 1, vec![10, 200]).unwrap());
+        apply_brightness(&mut img, 0);
+        assert_eq!(img.as_luma8().unwrap().as_raw(), &vec![10u8, 200]);
+        apply_brightness(&mut img, 60);
+        assert!(matches!(img, DynamicImage::ImageLuma8(_)));
+        assert_eq!(img.as_luma8().unwrap().as_raw(), &vec![70u8, 255]);
+    }
+
+    #[test]
+    fn compress_png_bytes_applies_brightness_end_to_end() {
+        // Build a tiny RGB PNG in memory
+        let mut raw = image::RgbImage::new(4, 4);
+        for px in raw.pixels_mut() {
+            *px = image::Rgb([100, 120, 140]);
+        }
+        let img = DynamicImage::ImageRgb8(raw);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+
+        let mut opts = Options::default();
+        opts.format = TargetFormat::Png;
+        opts.opt_png = false;
+        opts.brightness = 0;
+        let plain = compress_bytes(&buf.into_inner(), &opts).unwrap();
+        let plain_px = image::load_from_memory_with_format(&plain.data, image::ImageFormat::Png).unwrap().to_rgb8();
+
+        let mut opts2 = opts;
+        opts2.brightness = 30;
+        opts2.format = TargetFormat::Png;
+        opts2.opt_png = false;
+        let mut inp = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut inp, image::ImageFormat::Png).unwrap();
+        let bright = compress_bytes(&inp.into_inner(), &opts2).unwrap();
+        let bright_px = image::load_from_memory_with_format(&bright.data, image::ImageFormat::Png).unwrap().to_rgb8();
+        for (a, b) in plain_px.pixels().zip(bright_px.pixels()) {
+            for c in 0..3 {
+                assert_eq!(b.0[c] as i32 - a.0[c] as i32, 30, "expected exact +30 shift");
+            }
+        }
+    }
+}

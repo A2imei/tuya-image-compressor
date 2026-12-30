@@ -97,9 +97,24 @@ object SystemCodec {
             copy
         } else bitmap
 
+        val finalBitmap = if (p.brightness != 0) {
+            // Mutable ARGB_8888 copy so packed-int pixel math matches the Rust core exactly.
+            val copy = encodable.copy(Bitmap.Config.ARGB_8888, true)
+                ?: throw NoteException(Note.of(NoteKey.ProcessError, "pixel copy failed"))
+            val arr = IntArray(copy.width * copy.height)
+            copy.getPixels(arr, 0, copy.width, 0, 0, copy.width, copy.height)
+            BrightnessAdjust.applyToArgbInPlace(arr, p.brightness)
+            copy.setPixels(arr, 0, copy.width, 0, 0, copy.width, copy.height)
+            copy
+        } else {
+            encodable
+        }
+
         val bos = ByteArrayOutputStream()
-        val ok = encodable.compress(compressFormat, quality.coerceIn(0, 100), bos)
+        val ok = finalBitmap.compress(compressFormat, quality.coerceIn(0, 100), bos)
+        if (finalBitmap !== encodable) finalBitmap.recycle()
         encodable.recycle()
+        if (encodable !== bitmap) bitmap.recycle()
         if (!ok || bos.size() == 0) {
             Outcome.Fail(Note.of(NoteKey.SystemEncodeFailed))
         } else {

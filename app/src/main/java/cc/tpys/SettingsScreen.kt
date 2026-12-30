@@ -129,6 +129,7 @@ fun SettingsScreen(
     var skipSmallWebp by remember { mutableStateOf(prefs.skipSmallWebp) }
     var showMeta by remember { mutableStateOf(prefs.showMeta) }
     var comparePreview by remember { mutableStateOf(prefs.comparePreview) }
+    var showBrightness by remember { mutableStateOf(prefs.showBrightness) }
     var batchDir by remember { mutableStateOf(prefs.batchDir) }
     var smartSuggest by remember { mutableStateOf(prefs.smartSuggest) }
     var preset1 by remember { mutableStateOf(prefs.preset1) }
@@ -219,11 +220,7 @@ fun SettingsScreen(
         ) {
             tapPreview = it
             prefs.tapPreview = it
-            // Coupled: once the preview is off the comparison switch is dead, so it is turned off and disabled as well
-            if (!it && comparePreview) {
-                comparePreview = false
-                prefs.comparePreview = false
-            }
+            // The compare switch is only greyed out while tap preview is off; keep its value so re-enabling restores it
         }
 
         SwitchRow(
@@ -447,6 +444,15 @@ fun SettingsScreen(
             checked = compactMode
         ) { onCompactModeChange(it) }
 
+        SwitchRow(
+            title = s.setBrightnessBarTitle,
+            desc = s.setBrightnessBarDesc,
+            checked = showBrightness
+        ) {
+            showBrightness = it
+            prefs.showBrightness = it
+        }
+
         Divider()
 
         SectionTitle(s.sectionPresetButtons)
@@ -597,7 +603,7 @@ fun SettingsScreen(
         SectionTitle(s.pageInterface)
         SectionEntry(
             summary = s.pageInterfaceSummary,
-            count = s.count4
+            count = s.count5
         ) { openPage(s.pageInterface) }
 
         Spacer(Modifier.height(10.dp))

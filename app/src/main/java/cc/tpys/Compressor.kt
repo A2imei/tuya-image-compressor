@@ -456,7 +456,7 @@ object Compressor {
         // re-encoding to WebP only loses quality without saving space. When enabled,
         // the original bytes are copied into the output folder instead, keeping the
         // extension and going through the same naming, dedup and overwrite rules.
-        if (pEff.skipSmallWebp && pEff.format == 3 && !isHeif &&
+        if (pEff.skipSmallWebp && pEff.brightness == 0 && pEff.format == 3 && !isHeif &&
             (item.format == "JPG" || item.format == "PNG") &&
             src.size < SMALL_WEBP_BYTES
         ) {
@@ -550,7 +550,7 @@ object Compressor {
                 // A larger result (small or already optimized files) is not written,
                 // since the source is better. An explicit output format means the
                 // conversion is intended, and HEIC/AVIF behave the same way.
-                if (pEff.format == 0 && !isHeif && outcome.bytes.size >= src.size) {
+                if (pEff.format == 0 && (inPlace || pEff.brightness == 0) && !isHeif && outcome.bytes.size >= src.size) {
                     return item.copy(
                         state = ItemState.Skipped,
                         outSize = src.size.toLong(),

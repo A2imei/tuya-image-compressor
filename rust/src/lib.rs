@@ -236,6 +236,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
     webp_method: jint,
     sharp_yuv: jint,
     keep_icc: jint,
+    brightness: jint,
 ) -> jbyteArray {
     // Same as the byte path: clear at entry so a process-wide leftover cannot
     // mark this image as skipped.
@@ -265,6 +266,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
         webp_method: webp_method as u8,
         sharp_yuv: sharp_yuv != 0,
         keep_icc: keep_icc != 0,
+        brightness: brightness.clamp(-60, 60),
     };
 
     let px = compress::Pixels {
@@ -323,6 +325,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
     webp_method: jint,
     sharp_yuv: jint,
     keep_icc: jint,
+    brightness: jint,
 ) -> jbyteArray {
     // The skip flag is a process-wide global. If an earlier batch left it set
     // (user skipped an image, or a JNI exception skipped the closing reset), the
@@ -347,6 +350,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
         webp_method: webp_method as u8,
         sharp_yuv: sharp_yuv != 0,
         keep_icc: keep_icc != 0,
+        brightness: brightness.clamp(-60, 60),
     };
 
     // Corrupt input and encoder failures are caught here so a panic can never

@@ -99,6 +99,17 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     var loading by mutableStateOf(false)
         private set
 
+    /** Non-listing page task in progress (e.g. adding selected files to the home list via "+"). */
+    var pageOpBusy by mutableStateOf(false)
+        private set
+
+    /** Single page-operation lock: directory loads and page tasks share it so rapid taps never stack jobs. */
+    val pageBusy: Boolean get() = loading || pageOpBusy
+
+    /** Top banner shown after the browser "+" action; auto-dismisses after 4 seconds. */
+    var pageBanner by mutableStateOf<String?>(null)
+        private set
+
     /** Selection kept across folders, keyed by absolute path for both folders and single files. */
     var selected by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -134,6 +145,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     private var scanJob: Job? = null
     private var runJob: Job? = null
     private var pulseJob: Job? = null
+    private var bannerJob: Job? = null
 
     private val atomFinished = AtomicInteger(0)
     private val atomDone = AtomicInteger(0)
@@ -200,41 +212,51 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         if (entries.isEmpty() && listError == null) load(currentDir)
     }
 
-    fun load(dir: File = currentDir) {
-        if (loading) return
+    /**
+     * Starts a folder listing unless another page operation is already running.
+     * The busy flag is set synchronously before launching, so same-frame double taps cannot both pass the guard.
+     */
+    fun load(dir: File = currentDir): Boolean {
+        if (pageBusy) return false
         val choice = sortFor(dir)
+        loading = true
         viewModelScope.launch {
-            loading = true
-            val result = withContext(Dispatchers.IO) {
-                runCatching { FileScan.list(dir, choice.mode, choice.reverse) }
-            }
-            loading = false
-            result.onSuccess {
-                sortMode = choice.mode
-                sortReverse = choice.reverse
-                currentDir = dir
-                entries = it
-                listError = null
-                // The folder changed, so the range anchor must not carry over or the selection would start from an invisible row
-                anchor = null
-                browseSp.edit().putString("last_dir", dir.absolutePath).apply()
-            }.onFailure {
-                listError = s.browserOpenFailed(
-                    dir.absolutePath,
-                    it.message ?: s.permissionDenied
-                )
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { FileScan.list(dir, choice.mode, choice.reverse) }
+                }
+                result.onSuccess {
+                    sortMode = choice.mode
+                    sortReverse = choice.reverse
+                    currentDir = dir
+                    entries = it
+                    listError = null
+                    // The folder changed, so the range anchor must not carry over or the selection would start from an invisible row
+                    anchor = null
+                    browseSp.edit().putString("last_dir", dir.absolutePath).apply()
+                }.onFailure {
+                    listError = s.browserOpenFailed(
+                        dir.absolutePath,
+                        it.message ?: s.permissionDenied
+                    )
+                }
+            } finally {
+                loading = false
             }
         }
+        return true
     }
 
-    fun openDir(dir: File) {
-        if (!dir.isDirectory) return
+    /** Returns true when the request is accepted or already satisfied; false when ignored because the page is busy. */
+    fun openDir(dir: File): Boolean {
+        if (pageBusy) return false
+        if (!dir.isDirectory) return false
         // /storage and /storage/emulated only carry x permission: they list fine as a name but fail as a folder
-        if (isSystemContainer(dir)) return
+        if (isSystemContainer(dir)) return false
         val same = dir.absolutePath == currentDir.absolutePath
         // Tapping the current folder while its listing failed is a retry, not a no-op
-        if (same && listError == null) return
-        load(dir)
+        if (same && listError == null) return true
+        return load(dir)
     }
 
     /** True when the folder is a container such as / or /storage that Android will never list. */
@@ -252,6 +274,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goUp() {
+        if (pageBusy) return
         if (!canGoUp()) {
             // An unreadable listing stays on screen otherwise; the only way back is to reload the same folder
             if (listError != null) load(currentDir)
@@ -261,13 +284,14 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         load(p)
     }
 
-    fun refresh() = load(currentDir)
+    fun refresh(): Boolean = load(currentDir)
 
     /**
      * @param localOnly true remembers the current folder only, false writes the global value and clears every folder override
      *                   so that apply to every folder keeps its meaning.
      */
-    fun setSort(mode: FileSort, reverse: Boolean, localOnly: Boolean) {
+    fun setSort(mode: FileSort, reverse: Boolean, localOnly: Boolean): Boolean {
+        if (pageBusy) return false
         if (localOnly) {
             folderSorts[currentDir.absolutePath] = SortChoice(mode, reverse)
             persistFolderSorts()
@@ -280,7 +304,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
         sortMode = mode
         sortReverse = reverse
-        load(currentDir)
+        return load(currentDir)
     }
 
     fun sortLabel(): String = "${sortMode.label(s)} ${if (sortReverse) "↓" else "↑"}"
@@ -382,6 +406,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
      * choosing only JPG after Select all really leaves JPG only; folders and picks made in other folders are kept.
      */
     fun selectByTypes(types: Set<String>): Int {
+        if (pageBusy) return 0
         val curImages = entries.filter { it.isImage }.map { it.path }.toSet()
         val matches = entries.filter { it.isImage && it.typeKey in types }
         if (matches.isEmpty()) {
@@ -404,9 +429,67 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         report = null
     }
 
-    fun startInPlace() {
-        if (scanning || running || stopping) return
+    fun dismissPageBanner() {
+        bannerJob?.cancel()
+        pageBanner = null
+    }
+
+    private fun showPageBanner(text: String) {
+        bannerJob?.cancel()
+        pageBanner = text
+        bannerJob = viewModelScope.launch {
+            delay(4000)
+            if (pageBanner == text) pageBanner = null
+        }
+    }
+
+    /**
+     * Expands the current cross-folder selection and adds it to the home list on a single shared busy slot.
+     * While it runs (or while a folder is loading) further page operations are ignored; on success the selection
+     * is cleared and a 4-second top banner reports added / duplicate / over-cap counts.
+     */
+    fun addSelectedToHome(homeVm: MainViewModel) {
+        if (pageBusy || running || scanning || stopping) return
         val picked = selected
+        if (picked.isEmpty()) return
+        if (homeVm.running) {
+            showPageBanner(s.browserAddRunningBusy)
+            return
+        }
+        pageOpBusy = true
+        viewModelScope.launch {
+            try {
+                val files = withContext(Dispatchers.IO) { FileScan.expand(picked) {} }
+                if (files.isEmpty()) {
+                    clearSelection()
+                    showPageBanner(s.nothingToProcess)
+                } else {
+                    val res = homeVm.addFilesFromBrowser(files)
+                    if (res.runningBlocked) {
+                        showPageBanner(s.browserAddRunningBusy)
+                    } else {
+                        clearSelection()
+                        showPageBanner(s.browserAddBanner(res.added, res.duplicates, res.overCap))
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppLog.e("ADD", "browser add failed: ${t.message}")
+                message = s.batchFailed(t.message ?: t.javaClass.simpleName)
+            } finally {
+                pageOpBusy = false
+            }
+        }
+    }
+
+    fun startInPlace(applyBrightness: Boolean = false, onlyCurrentDir: Boolean = false) {
+        if (scanning || running || stopping || pageBusy) return
+        val picked = if (onlyCurrentDir) {
+            selected.filter { File(it).parentFile?.absolutePath == currentDir.absolutePath }.toSet()
+        } else {
+            selected
+        }
         if (picked.isEmpty()) return
 
         report = null
@@ -458,7 +541,10 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 webpMode = prefs.webpMode,
                 webpMethod = prefs.webpMethod,
                 sharpYuv = prefs.sharpYuv,
-                keepIcc = prefs.keepIcc
+                keepIcc = prefs.keepIcc,
+                brightness = if (applyBrightness && prefs.showBrightness) {
+                    prefs.brightness.coerceIn(BrightnessAdjust.MIN, BrightnessAdjust.MAX)
+                } else 0
             )
             val out = OutOptions(
                 suffixMode = prefs.suffixMode,
@@ -546,8 +632,9 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 pulseJob?.cancel()
                 // Settle the progress at its final value so the last tick is not lost
                 publishProgress()
-                // In place replacement may rename or delete sources, so refresh the folder and clear the selection to avoid tapping rows that no longer exist
-                clearSelection()
+                // Remove only the processed paths so cross-folder picks intentionally kept for later are not dropped
+                selected = selected - picked
+                if (selected.isEmpty()) anchor = null
                 load(currentDir)
             }
         }
@@ -633,7 +720,9 @@ object FileScan {
             .filterNot { it.name.startsWith(".tuya_replace_") }
             .map { f ->
                 val isDir = f.isDirectory
-                FileEntry(f, isDir, !isDir && isImage(f))
+                // Non-directory extension check avoids a second stat() syscall per entry (noticeable in 7000-item folders)
+                val isImg = !isDir && f.name.substringAfterLast('.', "").lowercase() in IMAGE_EXT
+                FileEntry(f, isDir, isImg)
             }
             .sortedWith { a, b ->
                 // Folders always come first; reverse only flips the order inside a group so files never jump above folders

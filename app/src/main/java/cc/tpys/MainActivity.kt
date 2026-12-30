@@ -256,7 +256,8 @@ fun TuyaApp(vm: MainViewModel = viewModel()) {
                         1 -> FileBrowserScreen(
                             prefs = prefs,
                             listState = filesListState,
-                            compactMode = compactMode
+                            compactMode = compactMode,
+                            homeVm = vm
                         )
                         else -> SettingsScreen(
                             prefs = prefs,

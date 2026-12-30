@@ -49,6 +49,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val items = mutableStateListOf<Item>()
 
+    /** Home multi-select state is kept in the ViewModel so switching tabs does not drop it (same as the file browser). */
+    var homeSelecting by mutableStateOf(false)
+    val homeSelected = mutableStateListOf<String>()
+
     var running by mutableStateOf(false)
         private set
 
@@ -224,6 +228,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    data class BrowserAddResult(
+        val added: Int,
+        val duplicates: Int,
+        val overCap: Int,
+        val runningBlocked: Boolean = false
+    )
+
+    /**
+     * Adds files picked on the Files tab via the floating "+" button.
+     *
+     * Paths already in the home list are skipped as duplicates (same rule as other imports).
+     * Each click takes at most [BrightnessAdjust.HOME_ADD_CAP] files, which matches how many
+     * queue entries [writeQueue] persists. Only items entering here get the parent-folder suffix
+     * on name collisions; gallery and folder-dialog imports keep their existing naming.
+     */
+    suspend fun addFilesFromBrowser(files: List<File>): BrowserAddResult {
+        if (running) return BrowserAddResult(0, 0, 0, runningBlocked = true)
+        blockedAnimated = 0
+        blockedHdr = 0
+        val existKeys = items.map { it.key }.toHashSet()
+        val distinct = files.distinctBy { it.absolutePath }
+        val notInQueue = distinct.filter { it.absolutePath !in existKeys }
+        val duplicates = distinct.size - notInQueue.size
+        val capped = notInQueue.take(BrightnessAdjust.HOME_ADD_CAP)
+        val overCap = notInQueue.size - capped.size
+        if (capped.isEmpty()) return BrowserAddResult(0, duplicates, overCap)
+
+        val names = BrightnessAdjust.resolveSourceNames(capped, items.map { it.name })
+        val added = withContext(Dispatchers.IO) {
+            capped.zip(names).mapNotNull { (f, n) ->
+                runCatching {
+                    probe(Item(path = f.absolutePath, name = n, srcSize = f.length()))
+                }.getOrNull()
+            }
+        }
+        val existNow = items.map { it.key }.toHashSet()
+        val fresh = added.filter { it.key !in existNow }
+        items.addAll(fresh)
+        AppLog.i(
+            "ADD", "browser intake: picked ${files.size} · added ${fresh.size} · " +
+                "duplicates $duplicates · overCap $overCap"
+        )
+        recomputeSuggestion()
+        scheduleSave()
+        return BrowserAddResult(fresh.size, duplicates, overCap)
+    }
+
     fun remove(index: Int) {
         if (index in items.indices && !running) {
             items.removeAt(index)
@@ -238,9 +289,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val n = items.count { it.key in keys }
         if (n == 0) return
         items.removeAll { it.key in keys }
+        homeSelected.removeAll { it in keys }
         if (items.isEmpty()) {
             lastResult = null
             finished = 0
+            homeSelecting = false
         }
         message = s.removedCount(n)
         recomputeSuggestion()
@@ -251,6 +304,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (running) return
         val n = items.size
         items.clear()
+        homeSelecting = false
+        homeSelected.clear()
         lastResult = null
         finished = 0
         suggestion = null

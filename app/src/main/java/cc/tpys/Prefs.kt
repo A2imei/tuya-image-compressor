@@ -35,7 +35,9 @@ data class Params(
     /** Long edge, short edge value or percentage (1-99). Used only when edgeMode != 0. */
     val edgeValue: Int = 0,
     /** Skip converting JPG or PNG under 50 KB to WebP: they are already squeezed hard. */
-    val skipSmallWebp: Boolean = false
+    val skipSmallWebp: Boolean = false,
+    /** Linear brightness offset -60..60, 0 = no change. Only applies when the caller enables the brightness bar. */
+    val brightness: Int = 0
 ) {
     fun formatLabel(s: Strings): String = when (format) {
         1 -> "JPG"
@@ -160,7 +162,7 @@ data class Preset(
 ) {
     /** A preset describes parameters only, so it is shown without global switches. */
     fun summary(s: Strings): String =
-        Params(quality, maxW, maxH, targetKB, format, optPng = false).summary(s)
+        Params(quality = quality, maxW = maxW, maxH = maxH, targetKB = targetKB, format = format, optPng = false).summary(s)
 
     /** Applies the preset, keeping global switches such as EXIF. Presets use size mode 0. */
     fun applyTo(base: Params): Params = base.copy(
@@ -467,6 +469,16 @@ class Prefs(context: Context) {
         if (paletteId == CUSTOM_PALETTE_1) custom1 = argb else custom2 = argb
     }
 
+    /** Home brightness value (-60..60); kept even while the slider is hidden in settings. */
+    var brightness: Int
+        get() = sp.getInt(KEY_BRIGHTNESS, 0).coerceIn(-60, 60)
+        set(v) = sp.edit().putInt(KEY_BRIGHTNESS, v.coerceIn(-60, 60)).apply()
+
+    /** Whether the home brightness bar is shown; hiding it also makes compression ignore brightness. */
+    var showBrightness: Boolean
+        get() = sp.getBoolean(KEY_SHOW_BRIGHTNESS, true)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_BRIGHTNESS, v).apply()
+
     fun params(): Params =
         Params(
             engine = engine,
@@ -483,7 +495,8 @@ class Prefs(context: Context) {
             keepIcc = keepIcc,
             edgeMode = edgeMode,
             edgeValue = edgeValue,
-            skipSmallWebp = skipSmallWebp
+            skipSmallWebp = skipSmallWebp,
+            brightness = brightness.coerceIn(-60, 60)
         )
 
     fun saveParams(p: Params) {
@@ -496,6 +509,7 @@ class Prefs(context: Context) {
             .putBoolean(KEY_KEEP_EXIF, p.keepExif)
             .putInt(KEY_EDGE_MODE, p.edgeMode.coerceIn(0, 3))
             .putInt(KEY_EDGE_VALUE, p.edgeValue.coerceAtLeast(0))
+            .putInt(KEY_BRIGHTNESS, p.brightness.coerceIn(-60, 60))
             .apply()
     }
 
@@ -528,6 +542,8 @@ class Prefs(context: Context) {
         const val KEY_MAX_H = "max_h"
         const val KEY_MAX_EDGE = "max_edge"
         const val KEY_TARGET_KB = "target_kb"
+        const val KEY_BRIGHTNESS = "brightness"
+        const val KEY_SHOW_BRIGHTNESS = "show_brightness_bar"
         const val KEY_OUT_TEMPLATE = "out_name_template"
         const val KEY_RULES = "smart_rules"
         const val KEY_FORMAT = "format"

@@ -9,6 +9,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -56,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -65,9 +70,14 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
@@ -89,7 +99,8 @@ import kotlin.math.abs
 fun FileBrowserScreen(
     prefs: Prefs,
     listState: LazyListState,
-    compactMode: Boolean
+    compactMode: Boolean,
+    homeVm: MainViewModel
 ) {
     val s = LocalStrings.current
     val messenger = LocalMessenger.current
@@ -100,7 +111,25 @@ fun FileBrowserScreen(
     var sortOpen by remember { mutableStateOf(false) }
     var typeOpen by remember { mutableStateOf(false) }
     var confirmStart by remember { mutableStateOf(false) }
+    var inPlaceApplyBrightness by remember { mutableStateOf(false) }
+    var showBusySpinner by remember { mutableStateOf(false) }
+    var inPlaceOnlyCurrentDir by remember { mutableStateOf(true) }
+    var externalViewerOpened by remember { mutableStateOf(false) }
+    var previewItem by remember { mutableStateOf<Item?>(null) }
+    var previewBrightness by remember { mutableStateOf(prefs.brightness) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val report = vm.report
+
+    // Refresh once after returning from an external image viewer, reusing the shared busy guard
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && externalViewerOpened) {
+                if (vm.refresh()) externalViewerOpened = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val risk = InPlaceJournal.lastRecover
 
     LaunchedEffect(Unit) { vm.init() }
@@ -117,6 +146,16 @@ fun FileBrowserScreen(
         }
     }
 
+    // Show a centered progress spinner only when a browse/page operation takes longer than 200 ms
+    LaunchedEffect(vm.pageBusy) {
+        if (vm.pageBusy) {
+            delay(200)
+            showBusySpinner = true
+        } else {
+            showBusySpinner = false
+        }
+    }
+
     if (confirmStart) {
         val p = prefs.params().copy(
             engine = prefs.engine,
@@ -127,19 +166,71 @@ fun FileBrowserScreen(
             sharpYuv = prefs.sharpYuv,
             keepIcc = prefs.keepIcc
         )
+        val curDirAbs = vm.currentDir.absolutePath
+        val localCount = vm.selected.count { File(it).parentFile?.absolutePath == curDirAbs }
+        val otherCount = vm.selected.size - localCount
         AlertDialog(
             onDismissRequest = { confirmStart = false },
             title = { Text(s.inPlaceConfirmTitle) },
             text = {
                 Column {
                     Text(s.inPlaceConfirmBody(vm.selected.size))
+                    if (otherCount > 0) {
+                        Text(
+                            s.inPlaceDirSplit(localCount, otherCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { inPlaceOnlyCurrentDir = !inPlaceOnlyCurrentDir }
+                        ) {
+                            Checkbox(
+                                checked = inPlaceOnlyCurrentDir,
+                                onCheckedChange = { inPlaceOnlyCurrentDir = it }
+                            )
+                            Text(s.inPlaceOnlyCurrentDir(otherCount), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "${p.formatLabel(s)} · ${p.quality} · ${p.sizeLabel(s)}" +
-                            if (p.targetKB > 0) " · ≤${p.targetKB}KB" else "",
+                            (if (p.targetKB > 0) " · ≤${p.targetKB}KB" else "") +
+                            (if (inPlaceApplyBrightness && prefs.showBrightness && prefs.brightness != 0) {
+                                " · ${s.brightnessTitle} ${fmtBrightness(prefs.brightness)}"
+                            } else ""),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (prefs.showBrightness && prefs.brightness != 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { inPlaceApplyBrightness = !inPlaceApplyBrightness }
+                                .padding(top = 4.dp)
+                        ) {
+                            Checkbox(
+                                checked = inPlaceApplyBrightness,
+                                onCheckedChange = { inPlaceApplyBrightness = it }
+                            )
+                            Text(
+                                s.inPlaceBrightnessApply(fmtBrightness(prefs.brightness)),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    if (prefs.keepOriginalExt && p.format != 0) {
+                        Text(
+                            s.inPlaceDisguiseWarn(p.formatLabel(s)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         s.inPlaceNote1 +
@@ -151,10 +242,16 @@ fun FileBrowserScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmStart = false
-                    vm.startInPlace()
-                }) { Text(s.startBtn) }
+                TextButton(
+                    enabled = !(inPlaceOnlyCurrentDir && otherCount > 0 && localCount == 0),
+                    onClick = {
+                        confirmStart = false
+                        vm.startInPlace(
+                            applyBrightness = inPlaceApplyBrightness,
+                            onlyCurrentDir = inPlaceOnlyCurrentDir
+                        )
+                    }
+                ) { Text(s.startBtn) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmStart = false }) { Text(s.cancel) }
@@ -227,8 +324,7 @@ fun FileBrowserScreen(
             initialLocalOnly = vm.hasFolderSort(),
             onDismiss = { sortOpen = false },
             onApply = { mode, reverse, localOnly ->
-                vm.setSort(mode, reverse, localOnly)
-                sortOpen = false
+                if (vm.setSort(mode, reverse, localOnly)) sortOpen = false
             }
         )
     }
@@ -261,6 +357,39 @@ fun FileBrowserScreen(
             )
         }
 
+        vm.pageBanner?.let { banner ->
+            Surface(color = MaterialTheme.colorScheme.primaryContainer) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { vm.dismissPageBanner() }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        banner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        previewItem?.let { item ->
+            PreviewDialog(
+                item = item,
+                compare = false,
+                brightness = previewBrightness,
+                brightnessEnabled = prefs.showBrightness,
+                onBrightnessChange = { v ->
+                    val nv = v.coerceIn(BrightnessAdjust.MIN, BrightnessAdjust.MAX)
+                    previewBrightness = nv
+                    prefs.brightness = nv
+                },
+                onDismiss = { previewItem = null }
+            )
+        }
+
         PathHeader(
             vm = vm,
             showThumb = showThumb,
@@ -268,9 +397,10 @@ fun FileBrowserScreen(
                 showThumb = !showThumb
                 prefs.showThumb = showThumb
             },
-            onTree = { treeOpen = true },
-            onSort = { sortOpen = true },
-            sortLabel = vm.sortLabel()
+            onTree = { if (!vm.pageBusy) treeOpen = true },
+            onSort = { if (!vm.pageBusy) sortOpen = true },
+            sortLabel = vm.sortLabel(),
+            busy = vm.pageBusy
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -292,11 +422,8 @@ fun FileBrowserScreen(
                         }
                     }
                 }
-                vm.loading && vm.entries.isEmpty() -> Text(
-                    s.readingDir,
-                    modifier = Modifier.padding(24.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // While the first folder is loading show a clean blank; the delayed spinner overlay appears after 200 ms
+                vm.loading && vm.entries.isEmpty() -> Box(Modifier.fillMaxSize())
                 vm.entries.isEmpty() -> Column(
                     Modifier.fillMaxSize().padding(24.dp),
                     verticalArrangement = Arrangement.Center
@@ -311,7 +438,8 @@ fun FileBrowserScreen(
                 else -> LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 8.dp)
+                    contentPadding = if (vm.selected.isNotEmpty()) PaddingValues(bottom = 80.dp)
+                        else PaddingValues(bottom = 8.dp)
                 ) {
                     items(vm.entries, key = { it.path }) { e ->
                         FileRow(
@@ -322,8 +450,82 @@ fun FileBrowserScreen(
                             onOpenDir = { vm.openDir(e.file) },
                             onToggle = { vm.toggle(e) },
                             onSwipe = { vm.swipeSelect(e) },
-                            onPreview = { Storage.openImage(context, e.file) }
+                            onPreview = {
+                                previewBrightness = prefs.brightness
+                                previewItem = Item(
+                                    path = e.file.absolutePath,
+                                    name = e.file.name,
+                                    srcSize = e.file.length()
+                                )
+                            },
+                            onOpenExternal = {
+                                if (!vm.pageBusy) {
+                                    externalViewerOpened = true
+                                    Storage.openImage(context, e.file)
+                                }
+                            }
                         )
+                    }
+                }
+            }
+
+            if (vm.selected.isNotEmpty() && !vm.running && !vm.scanning) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .size(48.dp)
+                        .semantics { contentDescription = s.addToHomeCd }
+                        .clip(CircleShape)
+                        .clickable(enabled = !vm.pageBusy) { vm.addSelectedToHome(homeVm) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (vm.pageOpBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text(
+                                "+",
+                                style = MaterialTheme.typography.headlineMedium,
+                                modifier = Modifier.padding(bottom = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Delayed busy overlay: centered spinner after 200 ms and a light scrim swallowing stray touches
+            if (showBusySpinner && vm.pageBusy) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.10f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {},
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 4.dp,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.size(80.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(40.dp),
+                                strokeWidth = 3.dp
+                            )
+                        }
                     }
                 }
             }
@@ -332,11 +534,15 @@ fun FileBrowserScreen(
         FileActionBar(
             vm = vm,
             compact = compactMode,
-            onByType = { typeOpen = true },
+            onByType = { if (!vm.pageBusy) typeOpen = true },
             onStart = {
+                if (vm.pageBusy) return@FileActionBar
                 if (vm.selected.isEmpty()) {
                     messenger.post(s.swipeHint)
                 } else {
+                    inPlaceApplyBrightness = false
+                    val curAbs = vm.currentDir.absolutePath
+                    inPlaceOnlyCurrentDir = vm.selected.any { File(it).parentFile?.absolutePath == curAbs }
                     confirmStart = true
                 }
             }
@@ -351,7 +557,8 @@ private fun PathHeader(
     onToggleThumb: () -> Unit,
     onTree: () -> Unit,
     onSort: () -> Unit,
-    sortLabel: String
+    sortLabel: String,
+    busy: Boolean = false
 ) {
     val s = LocalStrings.current
     val scroll = rememberScrollState()
@@ -360,6 +567,7 @@ private fun PathHeader(
             if (vm.canGoUp()) {
                 TextButton(
                     onClick = { vm.goUp() },
+                    enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 6.dp)
                 ) { Text("↑", style = MaterialTheme.typography.titleLarge) }
             }
@@ -388,17 +596,19 @@ private fun PathHeader(
                         maxLines = 1,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .clickable { vm.openDir(f) }
+                            .clickable(enabled = !busy) { vm.openDir(f) }
                             .padding(horizontal = 4.dp, vertical = 6.dp)
                     )
                 }
             }
             TextButton(
                 onClick = onTree,
+                enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 6.dp)
             ) { Text(s.dirTree, style = MaterialTheme.typography.labelMedium) }
             TextButton(
                 onClick = { vm.refresh() },
+                enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 6.dp)
             ) { Text(s.refresh, style = MaterialTheme.typography.labelMedium) }
         }
@@ -412,6 +622,7 @@ private fun PathHeader(
             )
             TextButton(
                 onClick = onSort,
+                enabled = !busy,
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
                 Text(
@@ -465,6 +676,7 @@ private fun BatchStatus(vm: FileBrowserViewModel) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
     entry: FileEntry,
@@ -474,8 +686,8 @@ private fun FileRow(
     onOpenDir: () -> Unit,
     onToggle: () -> Unit,
     onSwipe: () -> Unit,
-
-    onPreview: () -> Unit
+    onPreview: () -> Unit,
+    onOpenExternal: () -> Unit
 ) {
     val s = LocalStrings.current
     val haptic = LocalHapticFeedback.current
@@ -576,17 +788,19 @@ private fun FileRow(
                         }
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    when {
-                        selecting -> if (entry.selectable) onToggle() else Unit
-                        entry.isDir -> onOpenDir()
-                        entry.isImage -> onPreview()
-                        else -> Unit
+                .combinedClickable(
+                    onClick = {
+                        when {
+                            selecting -> if (entry.selectable) onToggle() else Unit
+                            entry.isDir -> onOpenDir()
+                            entry.isImage -> onPreview()
+                            else -> Unit
+                        }
+                    },
+                    onLongClick = {
+                        if (!selecting && entry.isImage) onOpenExternal()
                     }
-                }
+                )
                 .alpha(if (entry.selectable) 1f else 0.5f)
                 .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -881,7 +1095,7 @@ private fun DirectoryTreeDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit)
                         path = f.absolutePath,
                         current = f.absolutePath == vm.currentDir.absolutePath
                     ) {
-                        vm.openDir(f); onDismiss()
+                        if (vm.openDir(f)) onDismiss()
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -897,7 +1111,7 @@ private fun DirectoryTreeDialog(vm: FileBrowserViewModel, onDismiss: () -> Unit)
                         path = f.absolutePath,
                         current = f.absolutePath == vm.currentDir.absolutePath
                     ) {
-                        vm.openDir(f); onDismiss()
+                        if (vm.openDir(f)) onDismiss()
                     }
                 }
             }
@@ -1033,19 +1247,19 @@ private fun FileActionBar(
                                 Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .clickable(onClick = onByType),
+                                    .clickable(enabled = !vm.pageBusy, onClick = onByType),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     s.byType,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (vm.pageBusy) 0.4f else 1f)
                                 )
                             }
                         }
                         Button(
                             onClick = onStart,
-                            enabled = vm.selected.isNotEmpty(),
+                            enabled = vm.selected.isNotEmpty() && !vm.pageBusy,
                             modifier = Modifier.weight(1f).height(40.dp)
                         ) { Text(s.startCompress) }
                     }

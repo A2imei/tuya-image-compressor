@@ -474,6 +474,19 @@ interface Strings {
     val hintUnlimited: String
     val hintMaxSizeRule: String
     val labelQuality: String
+    val brightnessTitle: String
+    val brightnessPreviewBtn: String
+    fun inPlaceDirSplit(local: Int, other: Int): String
+    fun inPlaceOnlyCurrentDir(n: Int): String
+    fun inPlaceDisguiseWarn(fmt: String): String
+    val brightnessHint: String
+    val setBrightnessBarTitle: String
+    val setBrightnessBarDesc: String
+    fun inPlaceBrightnessApply(v: String): String
+    val addToHomeCd: String
+    val browserAddRunningBusy: String
+    fun browserAddBanner(added: Int, dup: Int, cap: Int): String
+    val brightnessPreviewHint: String
     val hintQuality: String
     val labelMaxDim: String
     val labelWidth: String
@@ -834,7 +847,7 @@ object StringsZh : Strings {
     override val setDimTitle: String = "显示尺寸与格式"
     override val setDimDesc: String = "列表副标题加「4000×3000 · JPG」，一眼看出值不值得压"
     override val setTapPreviewTitle: String = "点击预览"
-    override val setTapPreviewDesc: String = "点击列表项全屏查看原图"
+    override val setTapPreviewDesc: String = "点击列表项全屏预览（未压缩项可对比原图与当前亮度效果）"
     override val setCompareTitle: String = "预览对比"
     override val setCompareDescOn: String = "已压缩的图，预览时左右拖动对比原图与输出"
     override val setCompareDescOff: String = "需先开启「点击预览」"
@@ -915,7 +928,7 @@ object StringsZh : Strings {
     override val setDarkMode: String = "明暗模式"
     override val sectionPalette: String = "配色方案"
     override val sectionPaletteDesc: String = "点一下立即生效，只换界面主色，不影响功能"
-    override val pageInterfaceSummary: String = "底栏、列表、简洁模式与预设按钮"
+    override val pageInterfaceSummary: String = "底栏、列表、亮度调节条、简洁模式与预设按钮"
     override val count4: String = "4 项"
     override val pageImageSummary: String = "跳过、性能、无损压缩与 WebP 编码"
     override val count5: String = "5 项"
@@ -1081,6 +1094,25 @@ object StringsZh : Strings {
     override val hintUnlimited: String = "留空不限"
     override val hintMaxSizeRule: String = "先降质量，仍超标才缩尺寸；仅对 JPG / WEBP 生效"
     override val labelQuality: String = "图片质量"
+    override val brightnessTitle: String = "亮度"
+    override val brightnessPreviewBtn: String = "预览"
+    override fun inPlaceDirSplit(local: Int, other: Int): String =
+        "已选拆分：当前目录 $local 项 · 其他目录 $other 项"
+    override fun inPlaceOnlyCurrentDir(n: Int): String =
+        "本次只处理当前目录（其余 $n 项保留勾选不处理）"
+    override fun inPlaceDisguiseWarn(fmt: String): String =
+        "注意：已开启伪装后缀，将以 $fmt 编码但保留原扩展名"
+    override val brightnessHint: String = "明暗各 60 级（-60～+60），点击数值一键归零"
+    override val setBrightnessBarTitle: String = "显示亮度调节条"
+    override val setBrightnessBarDesc: String = "关闭后主页隐藏亮度条、预览不含亮度调节且压缩按亮度 0 处理，当前数值保留"
+    override fun inPlaceBrightnessApply(v: String): String = "应用亮度调节（当前 $v）"
+    override val addToHomeCd: String = "添加所选图片到主页"
+    override val browserAddRunningBusy: String = "主页正在压缩，已保留当前已选，请稍后再添加"
+    override fun browserAddBanner(added: Int, dup: Int, cap: Int): String =
+        if (cap > 0) "已添加 $added 张到主页，跳过重复 $dup 张，超出单次上限 $cap 张未添加"
+        else if (dup > 0) "已添加 $added 张到主页，跳过重复 $dup 张"
+        else "已添加 $added 张图片到主页"
+    override val brightnessPreviewHint: String = "左右拖动分割线对比原图与亮度效果"
     override val hintQuality: String = "数值越高画质越好、体积越大"
     override val labelMaxDim: String = "最大尺寸"
     override val labelWidth: String = "宽度"
@@ -1432,7 +1464,7 @@ object StringsEn : Strings {
     override val setDimTitle: String = "Show size and format"
     override val setDimDesc: String = "Adds “4000×3000 · JPG” to the subtitle so you can tell at a glance whether compression pays off"
     override val setTapPreviewTitle: String = "Tap to preview"
-    override val setTapPreviewDesc: String = "Tap a row to view the original image full screen"
+    override val setTapPreviewDesc: String = "Tap a row for full screen preview (uncompressed rows can compare brightness)"
     override val setCompareTitle: String = "Preview comparison"
     override val setCompareDescOn: String = "For compressed images, drag left and right in the preview to compare source and output"
     override val setCompareDescOff: String = "Enable “Tap to preview” first"
@@ -1513,7 +1545,7 @@ object StringsEn : Strings {
     override val setDarkMode: String = "Light or dark"
     override val sectionPalette: String = "Color scheme"
     override val sectionPaletteDesc: String = "Applies at once and only changes the accent color, never the behavior"
-    override val pageInterfaceSummary: String = "Bottom bar, list, compact mode and preset buttons"
+    override val pageInterfaceSummary: String = "Bottom bar, list, brightness slider, compact mode and presets"
     override val count4: String = "4 items"
     override val pageImageSummary: String = "Skipping, performance, lossless compression and WebP encoding"
     override val count5: String = "5 items"
@@ -1679,6 +1711,25 @@ object StringsEn : Strings {
     override val hintUnlimited: String = "Empty means no limit"
     override val hintMaxSizeRule: String = "Drops quality first and only shrinks when still over the limit; applies to JPG and WEBP"
     override val labelQuality: String = "Quality"
+    override val brightnessTitle: String = "Brightness"
+    override val brightnessPreviewBtn: String = "Preview"
+    override fun inPlaceDirSplit(local: Int, other: Int): String =
+        "Selection split: $local in this folder · $other in other folders"
+    override fun inPlaceOnlyCurrentDir(n: Int): String =
+        "Process only this folder now ($n others stay selected and untouched)"
+    override fun inPlaceDisguiseWarn(fmt: String): String =
+        "Disguised extension is on: output is encoded as $fmt but keeps the original extension"
+    override val brightnessHint: String = "60 levels lighter or darker; tap the value to reset to 0"
+    override val setBrightnessBarTitle: String = "Show brightness slider"
+    override val setBrightnessBarDesc: String = "When off, the home slider is hidden, preview has no brightness control and compression uses 0; the value is kept"
+    override fun inPlaceBrightnessApply(v: String): String = "Apply brightness ($v)"
+    override val addToHomeCd: String = "Add selected images to home"
+    override val browserAddRunningBusy: String = "Home compression is running; selection kept, try again later"
+    override fun browserAddBanner(added: Int, dup: Int, cap: Int): String =
+        if (cap > 0) "Added $added to home, $dup duplicates skipped, $cap over the single-batch cap not added"
+        else if (dup > 0) "Added $added to home, $dup duplicates skipped"
+        else "Added $added images to home"
+    override val brightnessPreviewHint: String = "Drag the divider to compare original and brightness"
     override val hintQuality: String = "Higher values look better and weigh more"
     override val labelMaxDim: String = "Max dimension"
     override val labelWidth: String = "Width"

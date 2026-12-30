@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -69,6 +70,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.DropdownMenu
@@ -95,6 +98,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -254,8 +258,9 @@ fun ProcessScreen(
     var previewItem by remember { mutableStateOf<Item?>(null) }
 
     // Multi select delete: the selection is kept by key so it never slips when the list changes through deletes or inserts
-    var selecting by remember { mutableStateOf(false) }
-    val selected = remember { mutableStateListOf<String>() }
+    // Hoisted in MainViewModel so multi select survives switching tabs, matching the file browser
+    var selecting by vm::homeSelecting
+    val selected = vm.homeSelected
 
     // Multi select drag sorting: the dragged item is tracked by key and y is the accumulated offset from the start point.
     // Keys are used instead of indexes because indexes shift during a reorder while a key always points at the same item.
@@ -345,7 +350,8 @@ fun ProcessScreen(
                 webpMode = prefs.webpMode,
                 webpMethod = prefs.webpMethod,
                 sharpYuv = prefs.sharpYuv,
-                keepIcc = prefs.keepIcc
+                keepIcc = prefs.keepIcc,
+                brightness = if (prefs.showBrightness) params.brightness.coerceIn(-60, 60) else 0
             ),
             outDir = File(prefs.outDir),
             keepAlive = prefs.keepAlive,
@@ -461,7 +467,14 @@ fun ProcessScreen(
     }
 
     previewItem?.let { item ->
-        PreviewDialog(item, comparePreview) { previewItem = null }
+        PreviewDialog(
+            item = item,
+            compare = comparePreview && tapPreview,
+            brightness = params.brightness,
+            brightnessEnabled = prefs.showBrightness,
+            onBrightnessChange = { v -> apply(params.copy(brightness = v.coerceIn(-60, 60))) },
+            onDismiss = { previewItem = null }
+        )
     }
 
     if (showEngineInfo) {
@@ -624,6 +637,15 @@ fun ProcessScreen(
                                     }
                                 }
                             } else null,
+                            onBrightnessChange = if (prefs.showBrightness) {
+                                { v -> apply(params.copy(brightness = v.coerceIn(-60, 60))) }
+                            } else null,
+                            onBrightnessPreview = if (prefs.showBrightness && vm.items.isNotEmpty()) {
+                                {
+                                    val target = vm.items.firstOrNull { it.key in selected } ?: vm.items.firstOrNull()
+                                    if (target != null) previewItem = target
+                                }
+                            } else null,
                             webpMode = webpMode,
                             onWebpModeChange = { m ->
                                 webpMode = m
@@ -724,11 +746,13 @@ fun ProcessScreen(
                                 dragY.floatValue = 0f
                             },
                             onClick = {
-                                if (selecting) toggleSelect(item.key) else previewItem = item
+                                if (selecting) toggleSelect(item.key) else if (tapPreview) previewItem = item
                             },
                             onLongClick = {
-                                if (!selecting) selecting = true
-                                toggleSelect(item.key)
+                                if (selecting || (multiSelect && !vm.running)) {
+                                    if (!selecting) selecting = true
+                                    toggleSelect(item.key)
+                                }
                             },
                             onRemove = { vm.remove(index) }
                         )
@@ -1061,6 +1085,10 @@ internal fun ParamsBody(
     /** WebP encoding mode, passed in from the home tab only. The preset editor omits it, so the quick row above is hidden */
     webpMode: Int = 0,
     onWebpModeChange: ((Int) -> Unit)? = null,
+    /** Brightness slider callback; passed on the home tab only when enabled in Settings -> Interface */
+    onBrightnessChange: ((Int) -> Unit)? = null,
+    /** Optional one-tap brightness compare entry; independent of the row tap-preview switch */
+    onBrightnessPreview: (() -> Unit)? = null,
     onApply: (Params) -> Unit
 ) {
     val s = LocalStrings.current
@@ -1339,6 +1367,16 @@ internal fun ParamsBody(
             )
         }
 
+        if (onBrightnessChange != null) {
+            Spacer(Modifier.height(6.dp))
+            BrightnessPanel(
+                value = params.brightness,
+                onChange = onBrightnessChange,
+                showHint = !compact,
+                onPreview = onBrightnessPreview
+            )
+        }
+
         if (showActions) {
             Spacer(Modifier.height(6.dp))
 
@@ -1366,7 +1404,7 @@ internal fun ParamsBody(
                         onApply(
                             params.copy(
                                 quality = 80, maxW = 0, maxH = 0, targetKB = 0,
-                                format = 3, edgeMode = 0, edgeValue = 0
+                                format = 3, edgeMode = 0, edgeValue = 0, brightness = 0
                             )
                         )
                     },
@@ -1565,8 +1603,10 @@ private fun ItemRow(
                 enabled = selecting || previewEnabled || longPressEnabled,
                 onClick = onClick,
                 onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongClick()
+                    if (longPressEnabled || selecting) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
                 }
             )
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1713,16 +1753,99 @@ private fun ItemProgress(enabled: Boolean) {
     }
 }
 
+@Composable
+private fun BrightnessPanel(
+    value: Int,
+    onChange: (Int) -> Unit,
+    showHint: Boolean,
+    onDark: Boolean = false,
+    onPreview: (() -> Unit)? = null
+) {
+    val s = LocalStrings.current
+    val contentColor = if (onDark) Color.White else MaterialTheme.colorScheme.onSurface
+    val accentColor = if (onDark) Color(0xFF8AB4F8) else MaterialTheme.colorScheme.primary
+    val subColor = if (onDark) Color.White.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val v = value.coerceIn(BrightnessAdjust.MIN, BrightnessAdjust.MAX)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                s.brightnessTitle,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                modifier = Modifier.weight(1f)
+            )
+            if (onPreview != null) {
+                TextButton(
+                    onClick = onPreview,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(s.brightnessPreviewBtn, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Text(
+                fmtBrightness(v),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (v != 0) accentColor else subColor,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onChange(0) }
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = { onChange((v - 1).coerceIn(BrightnessAdjust.MIN, BrightnessAdjust.MAX)) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            ) { Text("-", style = MaterialTheme.typography.titleLarge, color = accentColor) }
+            Slider(
+                value = v.toFloat(),
+                onValueChange = {
+                    onChange(it.roundToInt().coerceIn(BrightnessAdjust.MIN, BrightnessAdjust.MAX))
+                },
+                valueRange = BrightnessAdjust.MIN.toFloat()..BrightnessAdjust.MAX.toFloat(),
+                steps = 119,
+                colors = SliderDefaults.colors(
+                    thumbColor = accentColor,
+                    activeTrackColor = accentColor,
+                    inactiveTrackColor = subColor.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = { onChange((v + 1).coerceIn(BrightnessAdjust.MIN, BrightnessAdjust.MAX)) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            ) { Text("+", style = MaterialTheme.typography.titleLarge, color = accentColor) }
+        }
+        if (showHint) {
+            Text(s.brightnessHint, style = MaterialTheme.typography.bodySmall, color = subColor)
+        }
+    }
+}
+
 /** Full screen preview: black background and fit, closed by a tap or back, with decoding capped at a 2048 long edge to save memory */
 @Composable
-private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
+internal fun PreviewDialog(
+    item: Item,
+    compare: Boolean,
+    brightness: Int,
+    brightnessEnabled: Boolean,
+    onBrightnessChange: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
     val s = LocalStrings.current
-    val messenger = LocalMessenger.current
     val context = LocalContext.current
     val outPath = item.outPath?.takeIf { compare && it.isNotBlank() }
+    val brightnessMode = outPath == null && brightnessEnabled
 
     var before by remember(item.key) { mutableStateOf<Decoded?>(null) }
     var after by remember(item.key, outPath) { mutableStateOf<Decoded?>(null) }
+    var brightBmp by remember(item.key) { mutableStateOf<ImageBitmap?>(null) }
     // Divider position: 0 shows only the output and 1 shows only the original
     var frac by remember(item.key) { mutableFloatStateOf(0.5f) }
     // 1:1 inspection: scaling artifacts such as text edges and sky gradients only show at 100 percent
@@ -1735,7 +1858,24 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
         if (outPath != null) after = withContext(Dispatchers.IO) { decodePreviewFile(outPath) }
     }
 
-    val split = outPath != null && before != null && after != null
+    // Pre-compression brightness preview: reuse the existing divider compare frame with a live adjusted right side
+    LaunchedEffect(item.key, brightness, before, brightnessMode) {
+        val b = before
+        if (brightnessMode && b != null) {
+            if (brightness == 0) {
+                brightBmp = b.bmp
+            } else {
+                delay(40)
+                val rendered = withContext(Dispatchers.Default) {
+                    renderBrightness(b.bmp.asAndroidBitmap(), brightness)
+                }
+                if (rendered != null) brightBmp = rendered
+            }
+        }
+    }
+
+    val rightBmp = if (brightnessMode) (brightBmp ?: before?.bmp) else after?.bmp
+    val split = before != null && rightBmp != null
     val dismissInteraction = remember { MutableInteractionSource() }
 
     Dialog(
@@ -1744,9 +1884,13 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if (split) {
-                Box(Modifier.fillMaxSize().padding(top = 56.dp, bottom = 16.dp)) {
-                    // The original is drawn underneath and the output is clipped to the right of the divider,
-                    // and since both share the same size and ratio the seam is exact
+                Box(
+                    Modifier.fillMaxSize().padding(
+                        top = 56.dp,
+                        bottom = if (brightnessMode) 132.dp else 16.dp
+                    )
+                ) {
+                    // The original is drawn underneath and the right-hand result is clipped to the right of the divider
                     Image(
                         bitmap = before!!.bmp,
                         contentDescription = item.name,
@@ -1762,8 +1906,8 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                             }
                     )
                     Image(
-                        bitmap = after!!.bmp,
-                        contentDescription = s.outLabel,
+                        bitmap = rightBmp!!,
+                        contentDescription = if (brightnessMode) s.brightnessTitle else s.outLabel,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
@@ -1800,7 +1944,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                         Modifier
                             .fillMaxSize()
                             .then(
-                                if (zoom) Modifier else Modifier.clickable(
+                                if (zoom || brightnessMode) Modifier else Modifier.clickable(
                                     interactionSource = dismissInteraction,
                                     indication = null,
                                     onClick = onDismiss
@@ -1834,7 +1978,8 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                             .padding(start = 16.dp, top = 4.dp)
                     )
                     Text(
-                        s.outSizeLabel(fmtSize(item.outSize)),
+                        if (brightnessMode) "${s.brightnessTitle} ${fmtBrightness(brightness)}"
+                        else s.outSizeLabel(fmtSize(item.outSize)),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier
@@ -1862,8 +2007,7 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                 }
             }
 
-            // Outside comparison mode the whole screen closes on a tap, while in comparison mode the drag layer handles taps,
-            // so an extra layer here would swallow the drag gesture
+            // Outside comparison mode the whole screen closes on a tap, while in comparison mode the drag layer handles taps
             if (!split) {
                 Box(
                     Modifier
@@ -1890,7 +2034,14 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                         maxLines = 1,
                         overflow = TextOverflow.MiddleEllipsis
                     )
-                    if (split) {
+                    if (brightnessMode) {
+                        Text(
+                            s.brightnessPreviewHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.6f),
+                            maxLines = 1
+                        )
+                    } else if (split) {
                         Text(
                             s.compareHint(item.metaLabel.ifEmpty { fmtSize(item.srcSize) }),
                             style = MaterialTheme.typography.labelSmall,
@@ -1922,26 +2073,62 @@ private fun PreviewDialog(item: Item, compare: Boolean, onDismiss: () -> Unit) {
                 )
             }
 
-            // One fact bar at the bottom shows pixels and bytes before and after, which judges value better than the picture alone
-            before?.let { b ->
-                val a = after
-                Text(
-                    buildString {
-                        append("${b.w}×${b.h} · ${fmtSize(item.srcSize)}")
-                        if (a != null) {
-                            append("   →   ${a.w}×${a.h} · ${fmtSize(item.outSize)} (${item.ratio}%)")
-                        }
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.7f),
-                    modifier = Modifier
+            if (brightnessMode) {
+                Column(
+                    Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 18.dp)
-                )
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                ) {
+                    before?.let { b ->
+                        Text(
+                            "${b.w}×${b.h} · ${fmtSize(item.srcSize)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+                    BrightnessPanel(
+                        value = brightness,
+                        onChange = onBrightnessChange,
+                        showHint = false,
+                        onDark = true
+                    )
+                }
+            } else {
+                // One fact bar at the bottom shows pixels and bytes before and after, which judges value better than the picture alone
+                before?.let { b ->
+                    val a = after
+                    Text(
+                        buildString {
+                            append("${b.w}×${b.h} · ${fmtSize(item.srcSize)}")
+                            if (a != null) {
+                                append("   →   ${a.w}×${a.h} · ${fmtSize(item.outSize)} (${item.ratio}%)")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 18.dp)
+                    )
+                }
             }
         }
     }
 }
+
+private fun renderBrightness(src: android.graphics.Bitmap, offset: Int): ImageBitmap? = runCatching {
+    val w = src.width
+    val h = src.height
+    if (w <= 0 || h <= 0) return null
+    val pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    BrightnessAdjust.applyToArgbInPlace(pixels, offset)
+    val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    out.setPixels(pixels, 0, w, 0, 0, w, h)
+    out.asImageBitmap()
+}.getOrNull()
 
 /** Decoded result carrying the real pixel size, so the before and after preview can show dimension changes */
 private class Decoded(val bmp: ImageBitmap, val w: Int, val h: Int)
@@ -2003,6 +2190,7 @@ private fun ActionBar(
     onStart: () -> Unit
 ) {
     val s = LocalStrings.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     // One row height uses the measured item height and falls back to 56dp before the list is measured, since an empty list needs no clear
     val swipePx = clearSwipePx.takeIf { it > 0f } ?: with(density) { 56.dp.toPx() }
@@ -2075,7 +2263,13 @@ private fun ActionBar(
                                         },
                                         onDragEnd = {
                                             if (armed && !vm.running && vm.items.isNotEmpty()) {
+                                                val cleared = vm.items.size
                                                 vm.clear()
+                                                if (compact && cleared > 0) {
+                                                    // Compact mode has no empty-state text: use a short toast and skip the top banner
+                                                    vm.message = null
+                                                    Toast.makeText(context, s.clearedCount(cleared), Toast.LENGTH_SHORT).show()
+                                                }
                                             }
                                             upward = 0f
                                             armed = false

@@ -80,7 +80,8 @@ object ImageBridge {
         webpMode: Int,
         webpMethod: Int,
         sharpYuv: Int,
-        keepIcc: Int
+        keepIcc: Int,
+        brightness: Int
     ): ByteArray?
 
     /**
@@ -107,7 +108,8 @@ object ImageBridge {
         webpMode: Int,
         webpMethod: Int,
         sharpYuv: Int,
-        keepIcc: Int
+        keepIcc: Int,
+        brightness: Int
     ): ByteArray?
 
     /** Progress of the current image, 0-100, meaningful only while compressing. */
@@ -190,7 +192,8 @@ object ImageBridge {
                 p.webpMode,
                 p.webpMethod,
                 if (p.sharpYuv) 1 else 0,
-                if (p.keepIcc) 1 else 0
+                if (p.keepIcc) 1 else 0,
+                p.brightness.coerceIn(-60, 60)
             )
             if (arr == null) {
                 lastFailure()
@@ -221,7 +224,8 @@ object ImageBridge {
                 p.webpMode,
                 p.webpMethod,
                 if (p.sharpYuv) 1 else 0,
-                if (p.keepIcc) 1 else 0
+                if (p.keepIcc) 1 else 0,
+                p.brightness.coerceIn(-60, 60)
             )
             if (arr == null) {
                 lastFailure()

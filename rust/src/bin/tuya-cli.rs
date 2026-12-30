@@ -114,6 +114,7 @@ fn main() {
         webp_method,
         sharp_yuv,
         keep_icc,
+        brightness: 0,
     };
 
     if let Some((w, h, fmt)) = probe(&input) {
