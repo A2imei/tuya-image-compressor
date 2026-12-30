@@ -131,11 +131,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import java.io.File
 import java.util.Locale
@@ -722,65 +725,76 @@ fun ProcessScreen(
                         }
                     }
                     itemsIndexed(vm.items, key = { _, it -> it.key }) { index, item ->
-                        ItemRow(
-                            modifier = Modifier.animateItem(),
-                            item = item,
-                            showThumb = showThumb,
-                            showMeta = showMeta,
-                            previewEnabled = tapPreview,
-                            selecting = selecting,
-                            selected = item.key in selected,
-                            longPressEnabled = multiSelect && !vm.running,
-                            swipeSelectEnabled = multiSelect && !vm.running,
-                            // Per image progress makes no sense with concurrency, since the core reports a single process wide value, so it is off
-                            progressEnabled = itemProgress && !vm.parallelActive,
-                            dragEnabled = selecting && !vm.running,
-                            dragging = item.key == draggingKey,
-                            rowHeightPx = rowHeightPx,
-                            onDragStart = {
-                                draggingKey = item.key
-                                dragY.floatValue = 0f
-                            },
-                            onDragDelta = { dy ->
-                                dragY.floatValue += dy
-                                val rh = rowHeightPx.floatValue
-                                if (rh > 0f) {
-                                    val from = vm.items.indexOfFirst { it.key == item.key }
-                                    if (from >= 0) {
-                                        // Convert the accumulated offset into crossed rows and move one row at a time for a stable feel
-                                        val step = (dragY.floatValue / rh).toInt()
-                                        if (step != 0) {
-                                            val to = (from + step).coerceIn(0, vm.items.lastIndex)
+                        // Measure the whole slot including the divider so row stride matches LazyColumn placement 1:1.
+                        // The dragged row disables its own placement animation and follows the finger via translationY instead.
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (item.key == draggingKey) 2f else 0f)
+                                .onSizeChanged { rowHeightPx.floatValue = it.height.toFloat() }
+                                .animateItem(
+                                    placementSpec = if (item.key == draggingKey) null
+                                                    else spring(stiffness = Spring.StiffnessHigh)
+                                )
+                        ) {
+                            ItemRow(
+                                item = item,
+                                showThumb = showThumb,
+                                showMeta = showMeta,
+                                previewEnabled = tapPreview,
+                                selecting = selecting,
+                                selected = item.key in selected,
+                                longPressEnabled = multiSelect && !vm.running,
+                                swipeSelectEnabled = multiSelect && !vm.running,
+                                // Per image progress makes no sense with concurrency, since the core reports a single process wide value, so it is off
+                                progressEnabled = itemProgress && !vm.parallelActive,
+                                dragEnabled = selecting && !vm.running,
+                                dragging = item.key == draggingKey,
+                                dragOffsetY = if (item.key == draggingKey) dragY.floatValue else 0f,
+                                onDragStart = {
+                                    draggingKey = item.key
+                                    dragY.floatValue = 0f
+                                },
+                                onDragDelta = { dy ->
+                                    dragY.floatValue += dy
+                                    val rh = rowHeightPx.floatValue
+                                    if (rh > 0f) {
+                                        val from = vm.items.indexOfFirst { it.key == item.key }
+                                        if (from >= 0) {
+                                            // Nearest slot to where the finger is: crossing half a row swaps into that row,
+                                            // so on release the item already sits in the row under the finger.
+                                            val raw = dragY.floatValue / rh
+                                            val step = if (raw >= 0f) floor(raw + 0.5f).toInt()
+                                                       else ceil(raw - 0.5f).toInt()
+                                            val to = if (step != 0) (from + step).coerceIn(0, vm.items.lastIndex) else from
                                             if (to != from) {
                                                 vm.moveItem(from, to)
-                                                dragY.floatValue -= step * rh
-                                                haptic.performHapticFeedback(
-                                                    HapticFeedbackType.LongPress
-                                                )
-                                            } else {
-                                                dragY.floatValue = 0f
+                                                dragY.floatValue -= (to - from) * rh
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             }
+                                            // Keep the dragged row within a half row of the list edges instead of floating off.
+                                            dragY.floatValue = dragY.floatValue.coerceIn(-rh * 0.5f, rh * 0.5f)
                                         }
                                     }
-                                }
-                            },
-                            onDragEnd = {
-                                draggingKey = null
-                                dragY.floatValue = 0f
-                            },
-                            onClick = {
-                                if (selecting) toggleSelect(item.key) else if (tapPreview) previewItem = item
-                            },
-                            onLongClick = {
-                                if (selecting || (multiSelect && !vm.running)) {
-                                    if (!selecting) selecting = true
-                                    toggleSelect(item.key)
-                                }
-                            },
-                            onSwipeSelect = { swipeSelectRange(item.key) },
-                            onRemove = { vm.remove(index) }
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                },
+                                onDragEnd = {
+                                    draggingKey = null
+                                    dragY.floatValue = 0f
+                                },
+                                onClick = {
+                                    if (selecting) toggleSelect(item.key) else if (tapPreview) previewItem = item
+                                },
+                                onLongClick = {
+                                    if (selecting || (multiSelect && !vm.running)) {
+                                        if (!selecting) selecting = true
+                                        toggleSelect(item.key)
+                                    }
+                                },
+                                onSwipeSelect = { swipeSelectRange(item.key) },
+                                onRemove = { vm.remove(index) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        }
                     }
                 }
             }
@@ -1603,7 +1617,7 @@ private fun ItemRow(
     progressEnabled: Boolean,
     dragEnabled: Boolean,
     dragging: Boolean,
-    rowHeightPx: MutableFloatState,
+    dragOffsetY: Float,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -1629,7 +1643,7 @@ private fun ItemRow(
     val baseSurface = MaterialTheme.colorScheme.surface
     val selectTint = MaterialTheme.colorScheme.primaryContainer
     val bg = when {
-        dragging -> selectTint.copy(alpha = 0.6f)
+        dragging -> selectTint
         selected -> selectTint.copy(alpha = 0.45f)
         else -> Color.Transparent
     }
@@ -1654,8 +1668,10 @@ private fun ItemRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .onSizeChanged { rowHeightPx.floatValue = it.height.toFloat() }
-            .graphicsLayer { translationX = dragX }
+            .graphicsLayer {
+                translationX = dragX
+                translationY = if (dragging) dragOffsetY else 0f
+            }
             .background(rowContentBg)
             .pointerInput(item.key, swipeSelectEnabled) {
                 if (!swipeSelectEnabled) return@pointerInput
@@ -1719,15 +1735,16 @@ private fun ItemRow(
                     checkedColor = MaterialTheme.colorScheme.primary,
                     uncheckedColor = MaterialTheme.colorScheme.outline
                 ),
-                modifier = Modifier.padding(end = 10.dp)
+                modifier = Modifier.padding(end = if (showThumb) 6.dp else 10.dp)
             )
-        } else if (showThumb) {
+        }
+        if (showThumb) {
             Thumbnail(item)
         }
         Column(
             Modifier
                 .weight(1f)
-                .padding(start = if (showThumb && !selecting) 12.dp else 0.dp)
+                .padding(start = if (showThumb) 12.dp else 0.dp)
         ) {
             Text(
                 item.name,
@@ -1781,15 +1798,38 @@ private fun ItemRow(
                         else Color.Transparent
                     )
                     .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = { onDragStart() },
-                            onDrag = { change, delta ->
-                                change.consume()
-                                onDragDelta(delta.y)
-                            },
-                            onDragEnd = { onDragEnd() },
-                            onDragCancel = { onDragEnd() }
-                        )
+                        // Track finger displacement from the initial down position so the touch-slop movement is never lost.
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startX = down.position.x
+                            val startY = down.position.y
+                            var started = false
+                            var lastY = startY
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    if (!started) {
+                                        if (abs(change.position.y - startY) > slop) {
+                                            started = true
+                                            onDragStart()
+                                            change.consume()
+                                            onDragDelta(change.position.y - startY)
+                                        } else if (abs(change.position.x - startX) > slop) {
+                                            break
+                                        }
+                                    } else {
+                                        change.consume()
+                                        onDragDelta(change.position.y - lastY)
+                                    }
+                                    lastY = change.position.y
+                                }
+                            } finally {
+                                if (started) onDragEnd()
+                            }
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
