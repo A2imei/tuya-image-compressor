@@ -10,6 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -20,6 +24,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -92,11 +98,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -105,6 +113,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -126,6 +135,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.io.File
 import java.util.Locale
@@ -273,8 +283,20 @@ fun ProcessScreen(
     fun exitSelect() {
         selecting = false
         selected.clear()
+        vm.homeSelectAnchor = null
         draggingKey = null
         dragY.floatValue = 0f
+    }
+
+    // Right swipe range multi-select, identical semantics to the file browser:
+    // additive only, anchored at the last swiped row, gated by the multi-select switch and not while running.
+    fun swipeSelectRange(key: String) {
+        if (!prefs.multiSelect || vm.running) return
+        if (!selecting) selecting = true
+        for (k in rangeSelectKeys(vm.items.map { it.key }, vm.homeSelectAnchor, key)) {
+            if (k !in selected) selected.add(k)
+        }
+        vm.homeSelectAnchor = key
     }
 
     fun toggleSelect(key: String) {
@@ -709,6 +731,7 @@ fun ProcessScreen(
                             selecting = selecting,
                             selected = item.key in selected,
                             longPressEnabled = multiSelect && !vm.running,
+                            swipeSelectEnabled = multiSelect && !vm.running,
                             // Per image progress makes no sense with concurrency, since the core reports a single process wide value, so it is off
                             progressEnabled = itemProgress && !vm.parallelActive,
                             dragEnabled = selecting && !vm.running,
@@ -754,6 +777,7 @@ fun ProcessScreen(
                                     toggleSelect(item.key)
                                 }
                             },
+                            onSwipeSelect = { swipeSelectRange(item.key) },
                             onRemove = { vm.remove(index) }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1575,6 +1599,7 @@ private fun ItemRow(
     selecting: Boolean,
     selected: Boolean,
     longPressEnabled: Boolean,
+    swipeSelectEnabled: Boolean,
     progressEnabled: Boolean,
     dragEnabled: Boolean,
     dragging: Boolean,
@@ -1584,21 +1609,95 @@ private fun ItemRow(
     onDragEnd: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onSwipeSelect: () -> Unit,
     onRemove: () -> Unit
 ) {
     val s = LocalStrings.current
     val haptic = LocalHapticFeedback.current
+    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
+    val maxDrag = with(LocalDensity.current) { 96.dp.toPx() }
+    val startDrag = with(LocalDensity.current) { 6.dp.toPx() }
+
+    var swipeDragging by remember(item.key) { mutableStateOf(false) }
+    var rawDrag by remember(item.key) { mutableFloatStateOf(0f) }
+    val dragX by animateFloatAsState(
+        targetValue = if (swipeDragging) rawDrag else 0f,
+        animationSpec = if (swipeDragging) snap() else spring(stiffness = Spring.StiffnessMediumLow),
+        label = "homeRowDragX"
+    )
+    val dragRatio = (dragX / threshold).coerceIn(0f, 1f)
+    val baseSurface = MaterialTheme.colorScheme.surface
+    val selectTint = MaterialTheme.colorScheme.primaryContainer
     val bg = when {
-        dragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-        selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        dragging -> selectTint.copy(alpha = 0.6f)
+        selected -> selectTint.copy(alpha = 0.45f)
         else -> Color.Transparent
     }
+    val rowContentBg = if (dragRatio > 0f) lerp(baseSurface, selectTint, dragRatio * 0.45f) else bg
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .background(if (dragRatio > 0f) lerp(baseSurface, selectTint, dragRatio * 0.35f) else bg)
+    ) {
+        // Same check indicator as the file browser, revealed on the left as the row slides right.
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp)
+                .size(22.dp)
+                .alpha(dragRatio)
+                .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { Text("✓", color = MaterialTheme.colorScheme.primary) }
 
     Row(
-        modifier = modifier
+        Modifier
             .fillMaxWidth()
             .onSizeChanged { rowHeightPx.floatValue = it.height.toFloat() }
-            .background(bg)
+            .graphicsLayer { translationX = dragX }
+            .background(rowContentBg)
+            .pointerInput(item.key, swipeSelectEnabled) {
+                if (!swipeSelectEnabled) return@pointerInput
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dx = 0f
+                    var dy = 0f
+                    var swiping = false
+                    var passed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            dx += change.positionChange().x
+                            dy += change.positionChange().y
+                            if (!swiping) {
+                                if (dx > startDrag && dx > abs(dy) * 1.5f) {
+                                    swiping = true
+                                    swipeDragging = true
+                                } else if (abs(dy) > slop) {
+                                    // Vertical movement belongs to the list scroll, not a row swipe.
+                                    break
+                                }
+                            }
+                            if (swiping) {
+                                change.consume()
+                                rawDrag = dx.coerceIn(0f, maxDrag)
+                                if (!passed && dx >= threshold) {
+                                    passed = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            }
+                            if (!change.pressed) break
+                        }
+                        if (swiping && dx >= threshold) onSwipeSelect()
+                    } finally {
+                        swipeDragging = false
+                        rawDrag = 0f
+                    }
+                }
+            }
             .combinedClickable(
                 enabled = selecting || previewEnabled || longPressEnabled,
                 onClick = onClick,
@@ -1705,6 +1804,7 @@ private fun ItemRow(
         } else if (item.state == ItemState.Pending) {
             TextButton(onClick = onRemove) { Text(s.removeBtn) }
         }
+    }
     }
 }
 

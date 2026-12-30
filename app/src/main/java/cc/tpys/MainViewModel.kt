@@ -52,6 +52,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Home multi-select state is kept in the ViewModel so switching tabs does not drop it (same as the file browser). */
     var homeSelecting by mutableStateOf(false)
     val homeSelected = mutableStateListOf<String>()
+    var homeSelectAnchor by mutableStateOf<String?>(null)
 
     var running by mutableStateOf(false)
         private set
@@ -290,6 +291,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (n == 0) return
         items.removeAll { it.key in keys }
         homeSelected.removeAll { it in keys }
+        if (homeSelectAnchor in keys) homeSelectAnchor = null
         if (items.isEmpty()) {
             lastResult = null
             finished = 0
@@ -306,6 +308,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         items.clear()
         homeSelecting = false
         homeSelected.clear()
+        homeSelectAnchor = null
         lastResult = null
         finished = 0
         suggestion = null
@@ -821,4 +824,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val KEY_QUEUE = "queue_json"
     }
+}
+
+/**
+ * Keys added by a right swipe on home, matching the file browser's swipe multi-select:
+ * the inclusive range between [anchor] and [target], or only [target] when there is no usable anchor.
+ * Selection is additive: nothing already in the selection is removed.
+ */
+internal fun rangeSelectKeys(all: List<String>, anchor: String?, target: String): List<String> {
+    val bi = all.indexOf(target)
+    if (bi < 0) return emptyList()
+    val ai = anchor?.let { a -> all.indexOf(a) } ?: -1
+    if (ai < 0) return listOf(target)
+    val lo = minOf(ai, bi)
+    val hi = maxOf(ai, bi)
+    return all.subList(lo, hi + 1).distinct()
 }

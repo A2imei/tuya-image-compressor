@@ -851,8 +851,8 @@ object StringsZh : Strings {
     override val setCompareTitle: String = "预览对比"
     override val setCompareDescOn: String = "已压缩的图，预览时左右拖动对比原图与输出"
     override val setCompareDescOff: String = "需先开启「点击预览」"
-    override val setLongPressTitle: String = "长按多选删除"
-    override val setLongPressDesc: String = "长按列表项进入多选，勾选后从顶栏删除"
+    override val setLongPressTitle: String = "列表多选（右滑/长按）"
+    override val setLongPressDesc: String = "开启后主页可右滑或长按列表项多选（右滑支持范围连选），从顶栏批量删除；压缩中或关闭时不触发"
     override val setProgressTitle: String = "单张处理进度"
     override val setProgressDescOn: String = "多路并行时该功能自动停用；串行或关掉并行后，单张超 3 秒才显示进度条"
     override val setProgressDescOff: String = "单张超过 3 秒才显示进度条与耗时，快图不闪"
@@ -1039,7 +1039,7 @@ object StringsZh : Strings {
     override val runningWaitDelete: String = "压缩进行中，等这批跑完再删"
     override val emptyList: String = "还没有选择图片"
     override val emptyHintA: String = "点击下方「文件」从相册多选，或「文件夹」整目录导入"
-    override val emptyHintSortA: String = "长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
+    override val emptyHintSortA: String = "右滑或长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
     override val emptyHintSortB: String = "顶栏「排序」可自动排列"
     override fun emptyHintTail(a0: Any?): String =
         NoteText.fill("\n当前：{0}（长按上方「图压/系统」看区别）", listOf(a0))
@@ -1468,8 +1468,8 @@ object StringsEn : Strings {
     override val setCompareTitle: String = "Preview comparison"
     override val setCompareDescOn: String = "For compressed images, drag left and right in the preview to compare source and output"
     override val setCompareDescOff: String = "Enable “Tap to preview” first"
-    override val setLongPressTitle: String = "Long press to select and delete"
-    override val setLongPressDesc: String = "Long press a row to start selecting, then delete from the top bar"
+    override val setLongPressTitle: String = "List multi-select (swipe or long press)"
+    override val setLongPressDesc: String = "When on, right-swipe or long-press a home row to multi-select (right-swipe selects ranges) and delete from the top bar; off while compressing or disabled here"
     override val setProgressTitle: String = "Per image progress"
     override val setProgressDescOn: String = "Disabled while parallel mode runs; with serial processing a row shows a progress bar only after 3 seconds"
     override val setProgressDescOff: String = "Shows a progress bar and elapsed time only after 3 seconds, so fast images do not flicker"
@@ -1656,7 +1656,7 @@ object StringsEn : Strings {
     override val runningWaitDelete: String = "A run is in progress, delete after this batch finishes"
     override val emptyList: String = "No images selected yet"
     override val emptyHintA: String = "Tap Files below to pick several from the gallery, or Folder to import a whole folder"
-    override val emptyHintSortA: String = "Long press a row to select · drag the handle to reorder · use Sort in the top bar"
+    override val emptyHintSortA: String = "Swipe right or long press a row to select · drag the handle to reorder · use Sort in the top bar"
     override val emptyHintSortB: String = "Sort in the top bar arranges the list"
     override fun emptyHintTail(a0: Any?): String =
         NoteText.fill("\nNow: {0} (long press Tuya or System above to compare)", listOf(a0))
