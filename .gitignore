@@ -14,7 +14,11 @@ captures/
 *.aab
 *.dex
 output-metadata.json
-app/src/main/jniLibs/
+# Rust 预编译产物：共享 libtuya_core.so + 源码哈希 stamp（源码未变时构建自动跳过 cargo），其余忽略
+app/src/main/jniLibs/**
+!app/src/main/jniLibs/arm64-v8a/
+!app/src/main/jniLibs/arm64-v8a/libtuya_core.so
+!app/src/main/jniLibs/arm64-v8a/libtuya_core.stamp
 
 # === Rust 编译产物 ===
 target/
