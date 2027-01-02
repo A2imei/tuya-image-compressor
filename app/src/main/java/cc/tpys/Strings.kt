@@ -431,6 +431,12 @@ interface Strings {
     val engineDescApp: String
     val engineDescSystem: String
     val runningWaitDelete: String
+
+    /** 主页队列批被文件页原地批挡住时的提示 */
+    val busyBrowserRunning: String
+
+    /** 文件页原地批被主页队列批挡住时的提示 */
+    val busyHomeRunning: String
     val emptyList: String
     val emptyHintA: String
     val emptyHintSortA: String
@@ -1037,6 +1043,8 @@ object StringsZh : Strings {
     override val engineDescApp: String = "图压：app 自带编码器，质量/尺寸/体积/细控全生效"
     override val engineDescSystem: String = "系统：交给 Android 原生处理，仅质量/尺寸生效"
     override val runningWaitDelete: String = "压缩进行中，等这批跑完再删"
+    override val busyBrowserRunning: String = "「文件」页正在原地压缩，等这批跑完再开始"
+    override val busyHomeRunning: String = "主页正在压缩，等这批跑完再开始原地压缩"
     override val emptyList: String = "还没有选择图片"
     override val emptyHintA: String = "点击下方「文件」从相册多选，或「文件夹」整目录导入"
     override val emptyHintSortA: String = "右滑或长按列表项多选 · 拖右侧把手排序 · 顶栏「排序」自动排列"
@@ -1654,6 +1662,8 @@ object StringsEn : Strings {
     override val engineDescApp: String = "Tuya: the app ships its own encoder, so quality, size, target bytes and fine controls all apply"
     override val engineDescSystem: String = "System: handled by Android natively, so only quality and size apply"
     override val runningWaitDelete: String = "A run is in progress, delete after this batch finishes"
+    override val busyBrowserRunning: String = "In-place compression is running on the Files tab; start again after it finishes"
+    override val busyHomeRunning: String = "Home compression is running; start in-place after it finishes"
     override val emptyList: String = "No images selected yet"
     override val emptyHintA: String = "Tap Files below to pick several from the gallery, or Folder to import a whole folder"
     override val emptyHintSortA: String = "Swipe right or long press a row to select · drag the handle to reorder · use Sort in the top bar"

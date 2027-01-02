@@ -485,6 +485,12 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startInPlace(applyBrightness: Boolean = false, onlyCurrentDir: Boolean = false) {
         if (scanning || running || stopping || pageBusy) return
+        // 主页队列批共用 Compressor 的全局状态与保活服务，不能与原地批同时跑
+        if (BatchGate.homeRunning) {
+            message = s.busyHomeRunning
+            AppLog.i("FILEBATCH", "in-place start refused: home batch is running")
+            return
+        }
         val picked = if (onlyCurrentDir) {
             selected.filter { File(it).parentFile?.absolutePath == currentDir.absolutePath }.toSet()
         } else {
@@ -531,6 +537,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
             total = items.size
             scanning = false
             running = true
+            BatchGate.browserRunning = true
             phase = s.phaseInPlace
             startPulse()
 
@@ -556,86 +563,92 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
             AppLog.i("FILEBATCH", "in-place batch: ${items.size} items · engine=${p.engine} · ${p.formatLabel(s)}")
 
             runJob = viewModelScope.launch {
-                val result = runCatching {
-                    Compressor.run(
-                        context = ctx,
-                        targets = items.mapIndexed { i, item -> i to item },
-                        // In place mode this folder is not written and the value only exists for signature compatibility
-                        outDir = items.first().path?.let { File(it).parentFile } ?: currentDir,
-                        p = p,
-                        out = out,
-                        batchDir = false,
-                        allowParallel = prefs.parallel,
-                        rules = prefs.rules,
-                        inPlace = true
-                    ) { _, item ->
-                        if (item.state == ItemState.Running) {
-                            currentName = item.name
-                        }
-                        if (item.state == ItemState.Done ||
-                            item.state == ItemState.Skipped ||
-                            item.state == ItemState.Failed
-                        ) {
-                            atomFinished.incrementAndGet()
-                            when (item.state) {
-                                ItemState.Done -> {
-                                    atomDone.incrementAndGet()
-                                    atomSrc.addAndGet(item.srcSize)
-                                    atomOut.addAndGet(item.outSize)
-                                    atomSaved.addAndGet((item.srcSize - item.outSize).coerceAtLeast(0))
-                                }
-                                ItemState.Skipped -> atomSkipped.incrementAndGet()
-                                ItemState.Failed -> {
-                                    atomFailed.incrementAndGet()
-                                    synchronized(failureNotes) {
-                                        if (failureNotes.size < 30) {
-                                            failureNotes.add(s.failureLine(item.name, item.note?.let { n -> s.note(n) } ?: s.processingFailed))
+                try {
+                    val result = runCatching {
+                        Compressor.run(
+                            context = ctx,
+                            targets = items.mapIndexed { i, item -> i to item },
+                            // In place mode this folder is not written and the value only exists for signature compatibility
+                            outDir = items.first().path?.let { File(it).parentFile } ?: currentDir,
+                            p = p,
+                            out = out,
+                            batchDir = false,
+                            allowParallel = prefs.parallel,
+                            rules = prefs.rules,
+                            inPlace = true
+                        ) { _, item ->
+                            if (item.state == ItemState.Running) {
+                                currentName = item.name
+                            }
+                            if (item.state == ItemState.Done ||
+                                item.state == ItemState.Skipped ||
+                                item.state == ItemState.Failed
+                            ) {
+                                atomFinished.incrementAndGet()
+                                when (item.state) {
+                                    ItemState.Done -> {
+                                        atomDone.incrementAndGet()
+                                        atomSrc.addAndGet(item.srcSize)
+                                        atomOut.addAndGet(item.outSize)
+                                        atomSaved.addAndGet((item.srcSize - item.outSize).coerceAtLeast(0))
+                                    }
+                                    ItemState.Skipped -> atomSkipped.incrementAndGet()
+                                    ItemState.Failed -> {
+                                        atomFailed.incrementAndGet()
+                                        synchronized(failureNotes) {
+                                            if (failureNotes.size < 30) {
+                                                failureNotes.add(s.failureLine(item.name, item.note?.let { n -> s.note(n) } ?: s.processingFailed))
+                                            }
                                         }
                                     }
+                                    else -> Unit
                                 }
-                                else -> Unit
                             }
                         }
                     }
-                }
-                result.onSuccess { r ->
-                    report = InPlaceReport(
-                        done = r.done,
-                        skipped = r.skipped,
-                        failed = r.failed,
-                        savedBytes = r.savedBytes,
-                        srcBytes = r.srcBytes,
-                        outBytes = r.outBytes,
-                        elapsedMs = r.elapsedMs,
-                        cancelled = r.cancelled,
-                        failures = synchronized(failureNotes) { failureNotes.toList() }
-                    )
-                    if (prefs.notifyDone) Notifier.done(ctx, r)
-                    AppLog.i(
-                        "FILEBATCH",
-                        "in-place batch end: done=${r.done} skipped=${r.skipped} failed=${r.failed} " +
-                            "saved=${r.savedBytes}B elapsed=${r.elapsedMs}ms"
-                    )
-                }.onFailure {
-                    if (it is kotlinx.coroutines.CancellationException) {
-                        AppLog.i("FILEBATCH", "batch cancelled")
-                    } else {
-                        AppLog.e("FILEBATCH", "batch failure: ${it.message}")
-                        message = s.batchFailed(it.message ?: it.javaClass.simpleName)
+                    result.onSuccess { r ->
+                        report = InPlaceReport(
+                            done = r.done,
+                            skipped = r.skipped,
+                            failed = r.failed,
+                            savedBytes = r.savedBytes,
+                            srcBytes = r.srcBytes,
+                            outBytes = r.outBytes,
+                            elapsedMs = r.elapsedMs,
+                            cancelled = r.cancelled,
+                            failures = synchronized(failureNotes) { failureNotes.toList() }
+                        )
+                        if (prefs.notifyDone) Notifier.done(ctx, r)
+                        AppLog.i(
+                            "FILEBATCH",
+                            "in-place batch end: done=${r.done} skipped=${r.skipped} failed=${r.failed} " +
+                                "saved=${r.savedBytes}B elapsed=${r.elapsedMs}ms"
+                        )
+                    }.onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) {
+                            AppLog.i("FILEBATCH", "batch cancelled")
+                        } else {
+                            AppLog.e("FILEBATCH", "batch failure: ${it.message}")
+                            message = s.batchFailed(it.message ?: it.javaClass.simpleName)
+                        }
                     }
+                } finally {
+                    // 收尾必须无条件执行：Notifier/日志里任何异常都不能把 running 或
+                    // BatchGate.browserRunning 留在 true，否则主页会一直拒绝开始压缩
+                    KeepAliveService.stop(ctx)
+                    running = false
+                    BatchGate.browserRunning = false
+                    stopping = false
+                    phase = ""
+                    currentName = ""
+                    pulseJob?.cancel()
+                    // Settle the progress at its final value so the last tick is not lost
+                    publishProgress()
+                    // Remove only the processed paths so cross-folder picks intentionally kept for later are not dropped
+                    selected = selected - picked
+                    if (selected.isEmpty()) anchor = null
+                    load(currentDir)
                 }
-                KeepAliveService.stop(ctx)
-                running = false
-                stopping = false
-                phase = ""
-                currentName = ""
-                pulseJob?.cancel()
-                // Settle the progress at its final value so the last tick is not lost
-                publishProgress()
-                // Remove only the processed paths so cross-folder picks intentionally kept for later are not dropped
-                selected = selected - picked
-                if (selected.isEmpty()) anchor = null
-                load(currentDir)
             }
         }
         startPulse()
@@ -678,6 +691,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         Compressor.requestAbort()
+        BatchGate.browserRunning = false
         KeepAliveService.stop(ctx)
         super.onCleared()
     }

@@ -537,6 +537,11 @@ fun FileBrowserScreen(
             onByType = { if (!vm.pageBusy) typeOpen = true },
             onStart = {
                 if (vm.pageBusy) return@FileActionBar
+                if (BatchGate.homeRunning) {
+                    // 主页队列批正在跑：与原地批共用全局中止标记/native 状态/保活服务，不能同时开
+                    messenger.post(s.busyHomeRunning)
+                    return@FileActionBar
+                }
                 if (vm.selected.isEmpty()) {
                     messenger.post(s.swipeHint)
                 } else {
@@ -1259,7 +1264,7 @@ private fun FileActionBar(
                         }
                         Button(
                             onClick = onStart,
-                            enabled = vm.selected.isNotEmpty() && !vm.pageBusy,
+                            enabled = vm.selected.isNotEmpty() && !vm.pageBusy && !BatchGate.homeRunning,
                             modifier = Modifier.weight(1f).height(40.dp)
                         ) { Text(s.startCompress) }
                     }

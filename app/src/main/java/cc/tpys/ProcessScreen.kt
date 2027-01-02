@@ -660,7 +660,7 @@ fun ProcessScreen(
                             },
                             onDeleteOriginals = if (vm.hasOriginals()) {
                                 {
-                                    if (vm.running) {
+                                    if (vm.running || BatchGate.browserRunning) {
                                         messenger.post(s.runningWaitDelete)
 
                                     } else {
@@ -2489,7 +2489,7 @@ private fun ActionBar(
 
                         Button(
                             onClick = onStart,
-                            enabled = vm.items.isNotEmpty(),
+                            enabled = vm.items.isNotEmpty() && !BatchGate.browserRunning,
                             modifier = Modifier.weight(1f).height(40.dp)
                         ) { Text(s.startCompress) }
                     }

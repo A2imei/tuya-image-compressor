@@ -351,7 +351,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * compressed output stays in the output folder and is unaffected.
      */
     fun deleteOriginals(onDone: (DeleteReport) -> Unit = {}) {
-        if (running) return
+        // 文件页原地批正在改写磁盘上的文件时删除源文件会直接打断压缩，等它结束再删
+        if (running || BatchGate.browserRunning) {
+            if (BatchGate.browserRunning && !running) message = s.runningWaitDelete
+            return
+        }
         val targets = originalItems()
         if (targets.isEmpty()) {
             onDone(DeleteReport(0, 0, 0))
@@ -446,6 +450,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onlyFailed: Boolean = false
     ) {
         if (running || stopping) return
+        // 文件页的原地批处理共用 Compressor 的全局状态与保活服务，不能与主页批同时跑
+        if (BatchGate.browserRunning) {
+            message = s.busyBrowserRunning
+            AppLog.i("RUN", "start refused: in-place batch is running in the file browser")
+            return
+        }
         // The Tuya engine needs the Rust .so; system mode uses platform APIs only
         if (p.engine == 0 && !ImageBridge.isLoaded) {
             message = s.coreNotLoaded(ImageBridge.version())
@@ -469,6 +479,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         running = true
+        BatchGate.homeRunning = true
         // Whether this batch runs in parallel: enabled in settings and small images
         // exist that take fewer permits than the total. Read once, so changing the
         // setting mid batch does not alter the running one.
@@ -554,6 +565,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 val aborted = stopping
                 running = false
+                BatchGate.homeRunning = false
                 parallelActive = false
                 stopping = false
                 KeepAliveService.stop(ctx)
@@ -747,13 +759,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(600)
-            withContext(Dispatchers.IO) { writeQueue() }
+            // Compose 状态快照必须在主线程取，后台线程只负责序列化和落盘，
+            // 避免压缩回调写入列表时和这里的遍历撞出并发修改
+            val snapshot = items.toList()
+            withContext(Dispatchers.IO) { writeQueue(snapshot) }
         }
     }
 
-    private fun writeQueue() {
+    private fun writeQueue(source: List<Item>) {
         val arr = JSONArray()
-        items.take(2000).forEach { i ->
+        source.take(2000).forEach { i ->
             arr.put(JSONObject().apply {
                 i.uri?.let { put("u", it.toString()) }
                 i.path?.let { put("p", it) }

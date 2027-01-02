@@ -45,7 +45,7 @@ jobs:
       - name: Install Android SDK / NDK
         run: |
           yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358"
+          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0" "ndk;28.2.13676358"
 
       - name: Set NDK environment
         run: |
@@ -101,7 +101,7 @@ jobs:
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
           cp "$APK" "tuya-image-compressor-${RELEASE_TAG}.apk"
           sha256sum "tuya-image-compressor-${RELEASE_TAG}.apk" > "tuya-image-compressor-${RELEASE_TAG}.apk.sha256"
 
