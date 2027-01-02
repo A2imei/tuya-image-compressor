@@ -8,9 +8,10 @@ pub mod compress;
 pub mod icc;
 mod webp_enc;
 
+use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass};
 use jni::sys::{jbyteArray, jint, jstring};
-use jni::JNIEnv;
+use jni::EnvUnowned;
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -79,7 +80,7 @@ fn libs_info() -> String {
         arch = std::env::consts::ARCH,
         webp = "1.6.0",
         moz = "libjpeg ABI 62",
-        ld = "1.26",
+        ld = "1.27",
         webp_sys = ver!("TUYA_VER_LIBWEBP_SYS", "?"),
         moz_sys = ver!("TUYA_VER_MOZJPEG_SYS", "?"),
         image = ver!("TUYA_VER_IMAGE", "?"),
@@ -92,43 +93,54 @@ fn libs_info() -> String {
 
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLibs<'local>(
-    env: JNIEnv<'local>,
+    mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jstring {
-    match env.new_string(libs_info()) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+    let info = libs_info();
+    env.with_env(|env| -> jni::errors::Result<jstring> {
+        match env.new_string(info) {
+            Ok(s) => Ok(s.into_raw()),
+            Err(_) => Ok(std::ptr::null_mut()),
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeVersion<'local>(
-    env: JNIEnv<'local>,
+    mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jstring {
-    match env.new_string(self_check()) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+    let info = self_check();
+    env.with_env(|env| -> jni::errors::Result<jstring> {
+        match env.new_string(info) {
+            Ok(s) => Ok(s.into_raw()),
+            Err(_) => Ok(std::ptr::null_mut()),
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Technical detail of the last failure (English, log-only).
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastError<'local>(
-    env: JNIEnv<'local>,
+    mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jstring {
     let msg = LAST_ERR.with(|c| c.borrow().clone());
-    match env.new_string(msg) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+    env.with_env(|env| -> jni::errors::Result<jstring> {
+        match env.new_string(msg) {
+            Ok(s) => Ok(s.into_raw()),
+            Err(_) => Ok(std::ptr::null_mut()),
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Stable error code of the last failure; see `compress::ERR_*`.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrCode<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jint {
     LAST_CODE.with(|c| *c.borrow()) as jint
@@ -137,7 +149,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrCode<'local>(
 /// Numeric payload slot A (width for `TooLarge`).
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrA<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jint {
     LAST_NUM.with(|c| c.borrow().0) as jint
@@ -146,7 +158,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrA<'local>(
 /// Numeric payload slot B (height for `TooLarge`).
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrB<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jint {
     LAST_NUM.with(|c| c.borrow().1) as jint
@@ -155,7 +167,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrB<'local>(
 /// Numeric payload slot C (pixel cap for `TooLarge`), clamped to `i32`.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrC<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jint {
     let cap = LAST_NUM.with(|c| c.borrow().2);
@@ -166,14 +178,17 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastErrC<'local>(
 /// output format differs from the input.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastExt<'local>(
-    env: JNIEnv<'local>,
+    mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jstring {
     let ext = LAST_EXT.with(|c| c.borrow().clone());
-    match env.new_string(ext) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+    env.with_env(|env| -> jni::errors::Result<jstring> {
+        match env.new_string(ext) {
+            Ok(s) => Ok(s.into_raw()),
+            Err(_) => Ok(std::ptr::null_mut()),
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Progress (0-100) of the image currently being processed. Polled by Kotlin when
@@ -183,7 +198,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeLastExt<'local>(
 /// on an IO thread, and a cross-thread callback would need a held JVM reference.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeProgress<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> jint {
     compress::progress() as jint
@@ -195,7 +210,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeProgress<'local>(
 /// the next stage boundary. It is the only export that produces no result.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeRequestSkip<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) {
     compress::request_skip();
@@ -204,7 +219,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeRequestSkip<'local>(
 /// Clears the skip flag before each image so a stale request cannot leak forward.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeClearSkip<'local>(
-    _env: JNIEnv<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) {
     compress::reset_skip();
@@ -217,7 +232,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeClearSkip<'local>(
 /// converted colors to sRGB and there is no profile to carry over.
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
-    env: JNIEnv<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     w: jint,
@@ -238,69 +253,73 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
     keep_icc: jint,
     brightness: jint,
 ) -> jbyteArray {
-    // Same as the byte path: clear at entry so a process-wide leftover cannot
-    // mark this image as skipped.
-    compress::reset_skip();
-    let Ok(raw) = env.convert_byte_array(&pixels) else {
-        set_last(compress::ERR_INPUT_PIXELS, "", "", (0, 0, 0));
-        return std::ptr::null_mut();
-    };
-    let profile = if icc.is_null() {
-        None
-    } else {
-        env.convert_byte_array(&icc).ok()
-    };
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jbyteArray> {
+            // Same as the byte path: clear at entry so a process-wide leftover cannot
+            // mark this image as skipped.
+            compress::reset_skip();
+            let Ok(raw) = env.convert_byte_array(&pixels) else {
+                set_last(compress::ERR_INPUT_PIXELS, "", "", (0, 0, 0));
+                return Ok(std::ptr::null_mut());
+            };
+            let profile = if icc.is_null() {
+                None
+            } else {
+                env.convert_byte_array(&icc).ok()
+            };
 
-    let opts = compress::Options {
-        quality: quality.clamp(1, 100) as u8,
-        max_w: max_w.max(0) as u32,
-        max_h: max_h.max(0) as u32,
-        max_pixels: max_pixels.max(0) as u32,
-        // This path never carries EXIF: HEIC metadata lives in iinf/iloc and is
-        // not parsed here.
-        keep_exif: false,
-        target_bytes: target_kb.max(0) as u64 * 1024,
-        format: compress::TargetFormat::from_code(format),
-        opt_png: opt_png != 0,
-        webp_mode: webp_mode as u8,
-        webp_method: webp_method as u8,
-        sharp_yuv: sharp_yuv != 0,
-        keep_icc: keep_icc != 0,
-        brightness: brightness.clamp(-60, 60),
-    };
+            let opts = compress::Options {
+                quality: quality.clamp(1, 100) as u8,
+                max_w: max_w.max(0) as u32,
+                max_h: max_h.max(0) as u32,
+                max_pixels: max_pixels.max(0) as u32,
+                // This path never carries EXIF: HEIC metadata lives in iinf/iloc and is
+                // not parsed here.
+                keep_exif: false,
+                target_bytes: target_kb.max(0) as u64 * 1024,
+                format: compress::TargetFormat::from_code(format),
+                opt_png: opt_png != 0,
+                webp_mode: webp_mode as u8,
+                webp_method: webp_method as u8,
+                sharp_yuv: sharp_yuv != 0,
+                keep_icc: keep_icc != 0,
+                brightness: brightness.clamp(-60, 60),
+            };
 
-    let px = compress::Pixels {
-        rgba: raw,
-        w: w.max(0) as u32,
-        h: h.max(0) as u32,
-        src_w: src_w.max(0) as u32,
-        src_h: src_h.max(0) as u32,
-        icc: profile,
-    };
+            let px = compress::Pixels {
+                rgba: raw,
+                w: w.max(0) as u32,
+                h: h.max(0) as u32,
+                src_w: src_w.max(0) as u32,
+                src_h: src_h.max(0) as u32,
+                icc: profile,
+            };
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| compress::compress_pixels(px, &opts)));
-    compress::reset_skip();
+            let outcome = catch_unwind(AssertUnwindSafe(|| compress::compress_pixels(px, &opts)));
+            compress::reset_skip();
 
-    match outcome {
-        Ok(Ok(result)) => match env.byte_array_from_slice(&result.data) {
-            Ok(arr) => {
-                set_last(0, "", result.ext, (0, 0, 0));
-                arr.into_raw()
-            }
-            Err(_) => {
-                set_last(compress::ERR_RESULT_BYTES, "", "", (0, 0, 0));
-                std::ptr::null_mut()
-            }
-        },
-        Ok(Err(e)) => {
-            set_last_error(&e);
-            std::ptr::null_mut()
-        }
-        Err(_) => {
-            set_last(compress::ERR_PANIC, "", "", (0, 0, 0));
-            std::ptr::null_mut()
-        }
-    }
+            Ok(match outcome {
+                Ok(Ok(result)) => match env.byte_array_from_slice(&result.data) {
+                    Ok(arr) => {
+                        set_last(0, "", result.ext, (0, 0, 0));
+                        arr.into_raw()
+                    }
+                    Err(_) => {
+                        set_last(compress::ERR_RESULT_BYTES, "", "", (0, 0, 0));
+                        std::ptr::null_mut()
+                    }
+                },
+                Ok(Err(e)) => {
+                    set_last_error(&e);
+                    std::ptr::null_mut()
+                }
+                Err(_) => {
+                    set_last(compress::ERR_PANIC, "", "", (0, 0, 0));
+                    std::ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Compresses one image from raw bytes and returns encoded bytes, or null.
@@ -310,7 +329,7 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressPixels<'local>(
 /// lifetimes).
 #[no_mangle]
 pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
-    env: JNIEnv<'local>,
+    mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
     input: JByteArray<'local>,
     quality: jint,
@@ -327,56 +346,60 @@ pub extern "C" fn Java_cc_tpys_ImageBridge_nativeCompressBytes<'local>(
     keep_icc: jint,
     brightness: jint,
 ) -> jbyteArray {
-    // The skip flag is a process-wide global. If an earlier batch left it set
-    // (user skipped an image, or a JNI exception skipped the closing reset), the
-    // first image of this batch would be reported as skipped before it starts.
-    // Each image may only consume its own request, so clear it here.
-    compress::reset_skip();
-    let Ok(src) = env.convert_byte_array(&input) else {
-        set_last(compress::ERR_INPUT_BYTES, "", "", (0, 0, 0));
-        return std::ptr::null_mut();
-    };
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<jbyteArray> {
+            // The skip flag is a process-wide global. If an earlier batch left it set
+            // (user skipped an image, or a JNI exception skipped the closing reset), the
+            // first image of this batch would be reported as skipped before it starts.
+            // Each image may only consume its own request, so clear it here.
+            compress::reset_skip();
+            let Ok(src) = env.convert_byte_array(&input) else {
+                set_last(compress::ERR_INPUT_BYTES, "", "", (0, 0, 0));
+                return Ok(std::ptr::null_mut());
+            };
 
-    let opts = compress::Options {
-        quality: quality.clamp(1, 100) as u8,
-        max_w: max_w.max(0) as u32,
-        max_h: max_h.max(0) as u32,
-        max_pixels: max_pixels.max(0) as u32,
-        keep_exif: keep_exif != 0,
-        target_bytes: target_kb.max(0) as u64 * 1024,
-        format: compress::TargetFormat::from_code(format),
-        opt_png: opt_png != 0,
-        webp_mode: webp_mode as u8,
-        webp_method: webp_method as u8,
-        sharp_yuv: sharp_yuv != 0,
-        keep_icc: keep_icc != 0,
-        brightness: brightness.clamp(-60, 60),
-    };
+            let opts = compress::Options {
+                quality: quality.clamp(1, 100) as u8,
+                max_w: max_w.max(0) as u32,
+                max_h: max_h.max(0) as u32,
+                max_pixels: max_pixels.max(0) as u32,
+                keep_exif: keep_exif != 0,
+                target_bytes: target_kb.max(0) as u64 * 1024,
+                format: compress::TargetFormat::from_code(format),
+                opt_png: opt_png != 0,
+                webp_mode: webp_mode as u8,
+                webp_method: webp_method as u8,
+                sharp_yuv: sharp_yuv != 0,
+                keep_icc: keep_icc != 0,
+                brightness: brightness.clamp(-60, 60),
+            };
 
-    // Corrupt input and encoder failures are caught here so a panic can never
-    // unwind across FFI and abort the process.
-    let outcome = catch_unwind(AssertUnwindSafe(|| compress::compress_bytes(&src, &opts)));
-    // A skip request only applies to the current image.
-    compress::reset_skip();
+            // Corrupt input and encoder failures are caught here so a panic can never
+            // unwind across FFI and abort the process.
+            let outcome = catch_unwind(AssertUnwindSafe(|| compress::compress_bytes(&src, &opts)));
+            // A skip request only applies to the current image.
+            compress::reset_skip();
 
-    match outcome {
-        Ok(Ok(result)) => match env.byte_array_from_slice(&result.data) {
-            Ok(arr) => {
-                set_last(0, "", result.ext, (0, 0, 0));
-                arr.into_raw()
-            }
-            Err(_) => {
-                set_last(compress::ERR_RESULT_BYTES, "", "", (0, 0, 0));
-                std::ptr::null_mut()
-            }
-        },
-        Ok(Err(e)) => {
-            set_last_error(&e);
-            std::ptr::null_mut()
-        }
-        Err(_) => {
-            set_last(compress::ERR_PANIC, "", "", (0, 0, 0));
-            std::ptr::null_mut()
-        }
-    }
+            Ok(match outcome {
+                Ok(Ok(result)) => match env.byte_array_from_slice(&result.data) {
+                    Ok(arr) => {
+                        set_last(0, "", result.ext, (0, 0, 0));
+                        arr.into_raw()
+                    }
+                    Err(_) => {
+                        set_last(compress::ERR_RESULT_BYTES, "", "", (0, 0, 0));
+                        std::ptr::null_mut()
+                    }
+                },
+                Ok(Err(e)) => {
+                    set_last_error(&e);
+                    std::ptr::null_mut()
+                }
+                Err(_) => {
+                    set_last(compress::ERR_PANIC, "", "", (0, 0, 0));
+                    std::ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }

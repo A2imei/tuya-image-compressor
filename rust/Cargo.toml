@@ -13,7 +13,7 @@ name = "tuya-cli"
 path = "src/bin/tuya-cli.rs"
 
 [dependencies]
-jni = "0.21"
+jni = "0.22"
 # JPEG decode and encode: mozjpeg with DCT scaled decoding and trellis quantization
 mozjpeg = "0.10"
 # Other formats (png/webp) go through image with default features off to avoid tiff/gif.
@@ -25,10 +25,10 @@ image = { version = "0.25", default-features = false, features = ["png", "webp"]
 # functional change (6.0 only moved std:: to core:: for no_std), so quality, speed and size
 # on device stay the same while #63/#65 and other bug fixes come along.
 fast_image_resize = { version = "6.2", features = ["image"] }
-# WebP lossy and lossless encoding: raw binding to libwebp-sys 0.14.4 (bundles libwebp 1.6.0).
+# WebP lossy and lossless encoding: raw binding to libwebp-sys 0.14.5 (bundles libwebp 1.6.0).
 # The old webp 0.3.x pinned libwebp-sys ^0.9.3 (libwebp 1.3.1) and semver blocked the upgrade,
 # so this is direct FFI with the wrapper in src/webp_enc.rs and unchanged parameters.
-libwebp-sys = "0.14.4"
+libwebp-sys = "0.14.5"
 # Second lossless PNG pass: tries more filters and palette merging than the built-in deflate
 oxipng = { version = "10.2.1", default-features = false }
 # PNG iCCP blocks require zlib compression; oxipng already ships it, so reuse it for free
